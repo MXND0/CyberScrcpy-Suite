@@ -22,8 +22,9 @@ jobs:
         shell: cmd
         run: |
           call CyberScrcpy_src\build.bat
+          if errorlevel 1 exit /b 1
           if not exist CyberScrcpy.exe exit /b 1
-          mkdir dist
+          if not exist dist mkdir dist
           copy CyberScrcpy.exe dist\CyberScrcpy.exe
 
       - name: Upload CyberScrcpy.exe artifact

@@ -1,5 +1,6 @@
 @echo off
-cd /d "%~dp0"
+setlocal
+pushd "%~dp0"
 set CSC=
 if exist "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" (
     set CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe
@@ -28,6 +29,9 @@ if exist "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" (
 
 if %errorlevel% neq 0 (
     echo ERROR DE COMPILACION
+    popd
     exit /b 1
 )
 echo COMPILACION EXITOSA: ..\CyberScrcpy.exe
+popd
+exit /b 0
