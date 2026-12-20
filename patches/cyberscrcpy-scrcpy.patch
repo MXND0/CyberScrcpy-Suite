@@ -1,0 +1,1138 @@
+diff --git a/app/meson.build b/app/meson.build
+index ecb1f0b..17f463b 100644
+--- a/app/meson.build
++++ b/app/meson.build
+@@ -24,6 +24,7 @@ src = [
+     'src/icon.c',
+     'src/input_manager.c',
+     'src/keyboard_sdk.c',
++    'src/keymapper.c',
+     'src/mouse_capture.c',
+     'src/mouse_sdk.c',
+     'src/opengl.c',
+diff --git a/app/src/cli.c b/app/src/cli.c
+index 2e0726f..080a2c8 100644
+--- a/app/src/cli.c
++++ b/app/src/cli.c
+@@ -113,6 +113,7 @@ enum {
+     OPT_NO_TERMINAL_TITLE,
+     OPT_HWDEC,
+     OPT_VD_NAME,
++    OPT_KEYMAPPER,
+ };
+ 
+ struct sc_option {
+@@ -460,6 +461,14 @@ static const struct sc_option options[] = {
+         .longopt = "keep-active",
+         .text = "Keep the screen on by simulating user activity.",
+     },
++    {
++        .longopt_id = OPT_KEYMAPPER,
++        .longopt = "keymapper",
++        .argdesc = "file",
++        .optional_arg = true,
++        .text = "Enable native touch keymapper (WASD + relative mouse camera + "
++                "hotkeys). Press F12 to toggle cursor/game mode.",
++    },
+     {
+         .longopt_id = OPT_KEYBOARD,
+         .longopt = "keyboard",
+@@ -838,14 +847,16 @@ static const struct sc_option options[] = {
+         .argdesc = "mode",
+         .text = "Set the render-fit mode to configure how the rendering fits "
+                 "the window.\n"
+-                "Possible values are \"letterbox\", \"stretched\" and "
+-                "\"unscaled\".\n"
++                "Possible values are \"letterbox\", \"stretched\", \"unscaled\" "
++                "and \"ambient\".\n"
+                 "\"letterbox\": preserve the aspect ratio and fit the window "
+                 "as best as possible (black bars are added either at the top "
+                 "and bottom or at the sides if needed).\n"
+                 "\"stretched\": fit the window without preserving the aspect "
+                 "ratio.\n"
+                 "\"unscaled\": render the display without scaling.\n"
++                "\"ambient\": preserve the aspect ratio and fill borders "
++                "with a dynamic blurred ambient backdrop from the video.\n"
+                 "Default is \"letterbox\", unless --flex-display is set, in "
+                 "which case it is \"unscaled\".",
+     },
+@@ -2502,8 +2513,13 @@ parse_render_fit(const char *optarg, enum sc_render_fit *mode) {
+         return true;
+     }
+ 
+-    LOGE("Unsupported render-fit: %s (expected letterbox, stretched or "
+-         "unscaled)", optarg);
++    if (!strcmp(optarg, "ambient")) {
++        *mode = SC_RENDER_FIT_AMBIENT;
++        return true;
++    }
++
++    LOGE("Unsupported render-fit: %s (expected letterbox, stretched, "
++         "unscaled or ambient)", optarg);
+     return false;
+ }
+ 
+@@ -3000,6 +3016,9 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
+             case OPT_KEEP_ACTIVE:
+                 opts->keep_active = true;
+                 break;
++            case OPT_KEYMAPPER:
++                opts->keymapper = optarg ? optarg : "";
++                break;
+             case OPT_BACKGROUND_COLOR:
+                 if (!parse_hex_color(optarg, &opts->background_color)) {
+                     return false;
+diff --git a/app/src/interop/interop.c b/app/src/interop/interop.c
+index 8a0f2be..cf3d6bd 100644
+--- a/app/src/interop/interop.c
++++ b/app/src/interop/interop.c
+@@ -130,23 +130,21 @@ sc_interop_delete(struct sc_interop *interop) {
+ SDL_Colorspace
+ sc_interop_to_sdl_color_space(enum AVColorSpace color_space,
+                               enum AVColorRange color_range) {
+-    bool full_range = color_range == AVCOL_RANGE_JPEG;
+-
++    (void) color_range;
++    // Always use full-range colorspace in SDL3 to prevent negative RGB
++    // underflow/wrap-around (pure white speckles in dark scenes when Y < 16).
+     switch (color_space) {
+         case AVCOL_SPC_BT709:
+         case AVCOL_SPC_RGB:
+         case AVCOL_SPC_UNSPECIFIED:
+         case AVCOL_SPC_YCGCO:
+-            return full_range ? SDL_COLORSPACE_BT709_FULL
+-                              : SDL_COLORSPACE_BT709_LIMITED;
++            return SDL_COLORSPACE_BT709_FULL;
+         case AVCOL_SPC_BT470BG:
+         case AVCOL_SPC_SMPTE170M:
+-            return full_range ? SDL_COLORSPACE_BT601_FULL
+-                              : SDL_COLORSPACE_BT601_LIMITED;
++            return SDL_COLORSPACE_BT601_FULL;
+         case AVCOL_SPC_BT2020_NCL:
+         case AVCOL_SPC_BT2020_CL:
+-            return full_range ? SDL_COLORSPACE_BT2020_FULL
+-                              : SDL_COLORSPACE_BT2020_LIMITED;
++            return SDL_COLORSPACE_BT2020_FULL;
+         default:
+             return SDL_COLORSPACE_JPEG;
+     }
+diff --git a/app/src/keymapper.c b/app/src/keymapper.c
+new file mode 100644
+index 0000000..f8255a0
+--- /dev/null
++++ b/app/src/keymapper.c
+@@ -0,0 +1,623 @@
++#include "keymapper.h"
++
++#include <ctype.h>
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <SDL3/SDL.h>
++
++#include "android/input.h"
++#include "control_msg.h"
++#include "screen.h"
++#include "util/log.h"
++
++#define SC_KM_PTR_AIM      UINT64_C(100)
++#define SC_KM_PTR_JOY      UINT64_C(101)
++#define SC_KM_PTR_FIRE     UINT64_C(102)
++#define SC_KM_PTR_SCOPE    UINT64_C(103)
++#define SC_KM_PTR_X1       UINT64_C(104)
++#define SC_KM_PTR_X2       UINT64_C(105)
++#define SC_KM_PTR_WHEEL    UINT64_C(106)
++#define SC_KM_PTR_KEY_BASE UINT64_C(110)
++
++static float
++clamp01(float v) {
++    if (v < 0.0f) return 0.0f;
++    if (v > 1.0f) return 1.0f;
++    return v;
++}
++
++static void
++send_touch(struct sc_keymapper *km, uint64_t pointer_id,
++           enum android_motionevent_action action, float nx, float ny) {
++    if (!km->controller || !km->screen || km->screen->disconnected) {
++        return;
++    }
++
++    struct sc_size fsize = km->screen->frame_size;
++    if (!fsize.width || !fsize.height) {
++        return;
++    }
++
++    nx = clamp01(nx);
++    ny = clamp01(ny);
++
++    int32_t px = (int32_t) (nx * (float) (fsize.width - 1) + 0.5f);
++    int32_t py = (int32_t) (ny * (float) (fsize.height - 1) + 0.5f);
++
++    struct sc_control_msg msg = {
++        .type = SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT,
++        .inject_touch_event = {
++            .action = action,
++            .pointer_id = pointer_id,
++            .position = {
++                .screen_size = fsize,
++                .point = {
++                    .x = px,
++                    .y = py,
++                },
++            },
++            .pressure = (action == AMOTION_EVENT_ACTION_UP) ? 0.0f : 1.0f,
++            .action_button = 0,
++            .buttons = 0,
++        },
++    };
++
++    if (!sc_controller_push_msg(km->controller, &msg)) {
++        LOGW("Keymapper: could not push touch event");
++    }
++}
++
++static void
++send_tap(struct sc_keymapper *km, uint64_t pointer_id, float nx, float ny) {
++    send_touch(km, pointer_id, AMOTION_EVENT_ACTION_DOWN, nx, ny);
++    send_touch(km, pointer_id, AMOTION_EVENT_ACTION_UP, nx, ny);
++}
++
++static void
++update_window_title(struct sc_keymapper *km) {
++    if (!km->screen || !km->screen->window) {
++        return;
++    }
++    if (!km->base_title[0]) {
++        const char *cur = SDL_GetWindowTitle(km->screen->window);
++        if (cur && *cur) {
++            snprintf(km->base_title, sizeof(km->base_title), "%s", cur);
++        } else {
++            snprintf(km->base_title, sizeof(km->base_title), "scrcpy");
++        }
++    }
++    char title[192];
++    snprintf(title, sizeof(title), "%s [%s]", km->base_title,
++             km->active ? "JUEGO - F12 suelta raton" : "CURSOR - F12 captura");
++    SDL_SetWindowTitle(km->screen->window, title);
++}
++
++static void
++add_key_mapping(struct sc_keymapper *km, SDL_Keycode keycode, float x, float y) {
++    if (keycode == SDLK_UNKNOWN) {
++        return;
++    }
++    for (size_t i = 0; i < km->key_count; ++i) {
++        if (km->keys[i].keycode == keycode) {
++            km->keys[i].x = clamp01(x);
++            km->keys[i].y = clamp01(y);
++            return;
++        }
++    }
++    if (km->key_count >= SC_KEYMAPPER_MAX_KEYS) {
++        LOGW("Keymapper: max mapped keys (%d) reached", SC_KEYMAPPER_MAX_KEYS);
++        return;
++    }
++    km->keys[km->key_count].keycode = keycode;
++    km->keys[km->key_count].x = clamp01(x);
++    km->keys[km->key_count].y = clamp01(y);
++    km->keys[km->key_count].down = false;
++    ++km->key_count;
++}
++
++static void
++load_default_profile(struct sc_keymapper *km) {
++    km->aim_x = 0.72f;
++    km->aim_y = 0.50f;
++    km->aim_sens_x = 0.0018f;
++    km->aim_sens_y = 0.0018f;
++    km->aim_box = 0.16f;
++
++    km->joy_x = 0.16f;
++    km->joy_y = 0.72f;
++    km->joy_radius = 0.11f;
++
++    km->fire_x = 0.86f;
++    km->fire_y = 0.72f;
++    km->scope_x = 0.90f;
++    km->scope_y = 0.45f;
++
++    km->has_x1 = false;
++    km->has_x2 = false;
++    km->has_wheel_up = false;
++    km->has_wheel_down = false;
++
++    km->key_count = 0;
++    add_key_mapping(km, SDLK_SPACE, 0.92f, 0.78f);
++    add_key_mapping(km, SDLK_C, 0.84f, 0.86f);
++    add_key_mapping(km, SDLK_R, 0.78f, 0.88f);
++    add_key_mapping(km, SDLK_F, 0.66f, 0.62f);
++    add_key_mapping(km, SDLK_E, 0.72f, 0.62f);
++    add_key_mapping(km, SDLK_Q, 0.60f, 0.62f);
++    add_key_mapping(km, SDLK_LSHIFT, 0.16f, 0.52f);
++    add_key_mapping(km, SDLK_TAB, 0.08f, 0.22f);
++    add_key_mapping(km, SDLK_1, 0.42f, 0.88f);
++    add_key_mapping(km, SDLK_2, 0.52f, 0.88f);
++    add_key_mapping(km, SDLK_3, 0.62f, 0.88f);
++}
++
++static char *
++trim_str(char *s) {
++    while (*s && isspace((unsigned char) *s)) ++s;
++    size_t len = strlen(s);
++    while (len > 0 && isspace((unsigned char) s[len - 1])) {
++        s[--len] = '\0';
++    }
++    return s;
++}
++
++static SDL_Keycode
++parse_key_name(const char *name) {
++    if (!SDL_strcasecmp(name, "SHIFT") || !SDL_strcasecmp(name, "LSHIFT")) {
++        return SDLK_LSHIFT;
++    }
++    if (!SDL_strcasecmp(name, "RSHIFT")) {
++        return SDLK_RSHIFT;
++    }
++    if (!SDL_strcasecmp(name, "CTRL") || !SDL_strcasecmp(name, "LCTRL")) {
++        return SDLK_LCTRL;
++    }
++    if (!SDL_strcasecmp(name, "SPACE")) {
++        return SDLK_SPACE;
++    }
++    if (!SDL_strcasecmp(name, "TAB")) {
++        return SDLK_TAB;
++    }
++    if (!SDL_strcasecmp(name, "ESC") || !SDL_strcasecmp(name, "ESCAPE")) {
++        return SDLK_ESCAPE;
++    }
++    if (!SDL_strcasecmp(name, "ENTER") || !SDL_strcasecmp(name, "RETURN")) {
++        return SDLK_RETURN;
++    }
++    return SDL_GetKeyFromName(name);
++}
++
++static bool
++load_profile_file(struct sc_keymapper *km, const char *path) {
++    FILE *f = fopen(path, "r");
++    if (!f) {
++        LOGW("Keymapper: could not open '%s', using default layout", path);
++        return false;
++    }
++
++    char section[32] = "";
++    char line[256];
++    bool cleared_keys = false;
++
++    while (fgets(line, sizeof(line), f)) {
++        char *s = trim_str(line);
++        if (!*s || *s == '#' || *s == ';') {
++            continue;
++        }
++        if (*s == '[') {
++            char *end = strchr(s, ']');
++            if (end) {
++                *end = '\0';
++                snprintf(section, sizeof(section), "%s", trim_str(s + 1));
++                if (!SDL_strcasecmp(section, "keys") && !cleared_keys) {
++                    km->key_count = 0;
++                    cleared_keys = true;
++                }
++            }
++            continue;
++        }
++
++        char *eq = strchr(s, '=');
++        if (!eq) {
++            continue;
++        }
++        *eq = '\0';
++        char *key = trim_str(s);
++        char *val = trim_str(eq + 1);
++
++        if (!SDL_strcasecmp(section, "aim")) {
++            if (!SDL_strcasecmp(key, "x")) km->aim_x = clamp01((float) atof(val));
++            else if (!SDL_strcasecmp(key, "y")) km->aim_y = clamp01((float) atof(val));
++            else if (!SDL_strcasecmp(key, "sens_x")) km->aim_sens_x = (float) atof(val);
++            else if (!SDL_strcasecmp(key, "sens_y")) km->aim_sens_y = (float) atof(val);
++            else if (!SDL_strcasecmp(key, "box")) km->aim_box = clamp01((float) atof(val));
++        } else if (!SDL_strcasecmp(section, "joystick")) {
++            if (!SDL_strcasecmp(key, "x")) km->joy_x = clamp01((float) atof(val));
++            else if (!SDL_strcasecmp(key, "y")) km->joy_y = clamp01((float) atof(val));
++            else if (!SDL_strcasecmp(key, "radius")) km->joy_radius = clamp01((float) atof(val));
++        } else if (!SDL_strcasecmp(section, "mouse")) {
++            float mx = 0.0f, my = 0.0f;
++            if (sscanf(val, "%f,%f", &mx, &my) == 2) {
++                if (!SDL_strcasecmp(key, "left")) {
++                    km->fire_x = clamp01(mx);
++                    km->fire_y = clamp01(my);
++                } else if (!SDL_strcasecmp(key, "right")) {
++                    km->scope_x = clamp01(mx);
++                    km->scope_y = clamp01(my);
++                } else if (!SDL_strcasecmp(key, "x1")) {
++                    km->x1_x = clamp01(mx);
++                    km->x1_y = clamp01(my);
++                    km->has_x1 = true;
++                } else if (!SDL_strcasecmp(key, "x2")) {
++                    km->x2_x = clamp01(mx);
++                    km->x2_y = clamp01(my);
++                    km->has_x2 = true;
++                } else if (!SDL_strcasecmp(key, "wheel_up")) {
++                    km->wup_x = clamp01(mx);
++                    km->wup_y = clamp01(my);
++                    km->has_wheel_up = true;
++                } else if (!SDL_strcasecmp(key, "wheel_down")) {
++                    km->wdn_x = clamp01(mx);
++                    km->wdn_y = clamp01(my);
++                    km->has_wheel_down = true;
++                }
++            }
++        } else if (!SDL_strcasecmp(section, "keys")) {
++            float kx = 0.0f, ky = 0.0f;
++            if (sscanf(val, "%f,%f", &kx, &ky) == 2) {
++                SDL_Keycode kc = parse_key_name(key);
++                if (kc != SDLK_UNKNOWN) {
++                    add_key_mapping(km, kc, kx, ky);
++                } else {
++                    LOGW("Keymapper: unknown key name '%s'", key);
++                }
++            }
++        }
++    }
++
++    fclose(f);
++    LOGI("Keymapper: loaded profile '%s' (%u keys)", path,
++         (unsigned) km->key_count);
++    return true;
++}
++
++bool
++sc_keymapper_init(struct sc_keymapper *km, struct sc_screen *screen,
++                  struct sc_controller *controller, const char *config_path) {
++    memset(km, 0, sizeof(*km));
++    km->screen = screen;
++    km->controller = controller;
++    km->enabled = true;
++    km->active = false;
++
++    load_default_profile(km);
++    if (config_path && *config_path) {
++        load_profile_file(km, config_path);
++    }
++
++    LOGI("Keymapper enabled (F12 toggles cursor/game capture; %u action keys)",
++         (unsigned) km->key_count);
++    return true;
++}
++
++void
++sc_keymapper_release_all(struct sc_keymapper *km) {
++    if (km->aim_down) {
++        send_touch(km, SC_KM_PTR_AIM, AMOTION_EVENT_ACTION_UP,
++                   km->aim_cur_x, km->aim_cur_y);
++        km->aim_down = false;
++    }
++    if (km->joy_down) {
++        send_touch(km, SC_KM_PTR_JOY, AMOTION_EVENT_ACTION_UP,
++                   km->joy_cur_x, km->joy_cur_y);
++        km->joy_down = false;
++    }
++    km->w_down = km->a_down = km->s_down = km->d_down = false;
++
++    if (km->fire_down) {
++        send_touch(km, SC_KM_PTR_FIRE, AMOTION_EVENT_ACTION_UP,
++                   km->fire_x, km->fire_y);
++        km->fire_down = false;
++    }
++    if (km->scope_down) {
++        send_touch(km, SC_KM_PTR_SCOPE, AMOTION_EVENT_ACTION_UP,
++                   km->scope_x, km->scope_y);
++        km->scope_down = false;
++    }
++    if (km->x1_down) {
++        send_touch(km, SC_KM_PTR_X1, AMOTION_EVENT_ACTION_UP,
++                   km->x1_x, km->x1_y);
++        km->x1_down = false;
++    }
++    if (km->x2_down) {
++        send_touch(km, SC_KM_PTR_X2, AMOTION_EVENT_ACTION_UP,
++                   km->x2_x, km->x2_y);
++        km->x2_down = false;
++    }
++    for (size_t i = 0; i < km->key_count; ++i) {
++        if (km->keys[i].down) {
++            send_touch(km, SC_KM_PTR_KEY_BASE + i, AMOTION_EVENT_ACTION_UP,
++                       km->keys[i].x, km->keys[i].y);
++            km->keys[i].down = false;
++        }
++    }
++}
++
++void
++sc_keymapper_set_active(struct sc_keymapper *km, bool active) {
++    if (!km->enabled) {
++        return;
++    }
++    if (km->active == active) {
++        update_window_title(km);
++        return;
++    }
++    km->active = active;
++    if (!active) {
++        sc_keymapper_release_all(km);
++    }
++    if (km->screen && km->screen->window) {
++        bool ok = SDL_SetWindowRelativeMouseMode(km->screen->window, active);
++        if (!ok) {
++            LOGW("Keymapper: could not set relative mouse mode: %s",
++                 SDL_GetError());
++        }
++        update_window_title(km);
++    }
++    LOGI("Keymapper capture: %s", active ? "ACTIVE (game mode)" : "PAUSED (cursor mode)");
++}
++
++void
++sc_keymapper_toggle(struct sc_keymapper *km) {
++    sc_keymapper_set_active(km, !km->active);
++}
++
++static void
++update_joystick(struct sc_keymapper *km) {
++    float dx = (km->d_down ? 1.0f : 0.0f) - (km->a_down ? 1.0f : 0.0f);
++    float dy = (km->s_down ? 1.0f : 0.0f) - (km->w_down ? 1.0f : 0.0f);
++
++    if (dx == 0.0f && dy == 0.0f) {
++        if (km->joy_down) {
++            send_touch(km, SC_KM_PTR_JOY, AMOTION_EVENT_ACTION_UP,
++                       km->joy_cur_x, km->joy_cur_y);
++            km->joy_down = false;
++        }
++        return;
++    }
++
++    float len = sqrtf(dx * dx + dy * dy);
++    if (len > 0.0f) {
++        dx /= len;
++        dy /= len;
++    }
++
++    float tx = clamp01(km->joy_x + dx * km->joy_radius);
++    float ty = clamp01(km->joy_y + dy * km->joy_radius);
++
++    if (!km->joy_down) {
++        send_touch(km, SC_KM_PTR_JOY, AMOTION_EVENT_ACTION_DOWN,
++                   km->joy_x, km->joy_y);
++        km->joy_down = true;
++    }
++    km->joy_cur_x = tx;
++    km->joy_cur_y = ty;
++    send_touch(km, SC_KM_PTR_JOY, AMOTION_EVENT_ACTION_MOVE, tx, ty);
++}
++
++static void
++handle_aim_motion(struct sc_keymapper *km, float xrel, float yrel) {
++    if (xrel == 0.0f && yrel == 0.0f) {
++        return;
++    }
++
++    if (!km->aim_down) {
++        km->aim_cur_x = km->aim_x;
++        km->aim_cur_y = km->aim_y;
++        send_touch(km, SC_KM_PTR_AIM, AMOTION_EVENT_ACTION_DOWN,
++                   km->aim_cur_x, km->aim_cur_y);
++        km->aim_down = true;
++    }
++
++    float dx = xrel * km->aim_sens_x;
++    float dy = yrel * km->aim_sens_y;
++    float nx = km->aim_cur_x + dx;
++    float ny = km->aim_cur_y + dy;
++
++    if (fabsf(nx - km->aim_x) > km->aim_box
++            || fabsf(ny - km->aim_y) > km->aim_box) {
++        send_touch(km, SC_KM_PTR_AIM, AMOTION_EVENT_ACTION_UP,
++                   km->aim_cur_x, km->aim_cur_y);
++        send_touch(km, SC_KM_PTR_AIM, AMOTION_EVENT_ACTION_DOWN,
++                   km->aim_x, km->aim_y);
++        nx = clamp01(km->aim_x + dx);
++        ny = clamp01(km->aim_y + dy);
++    }
++
++    km->aim_cur_x = nx;
++    km->aim_cur_y = ny;
++    send_touch(km, SC_KM_PTR_AIM, AMOTION_EVENT_ACTION_MOVE, nx, ny);
++}
++
++bool
++sc_keymapper_handle_event(struct sc_keymapper *km, const SDL_Event *event) {
++    if (!km->enabled) {
++        return false;
++    }
++
++    switch (event->type) {
++        case SDL_EVENT_WINDOW_FOCUS_LOST:
++            if (km->active) {
++                sc_keymapper_set_active(km, false);
++            }
++            return false;
++        case SDL_EVENT_KEY_DOWN:
++        case SDL_EVENT_KEY_UP: {
++            bool down = (event->type == SDL_EVENT_KEY_DOWN);
++            SDL_Keycode key = event->key.key;
++
++            if (key == SDLK_F12) {
++                if (down && !event->key.repeat) {
++                    sc_keymapper_toggle(km);
++                }
++                return true;
++            }
++
++            if (key == SDLK_F9) {
++                if (down && !event->key.repeat) {
++                    km->aim_sens_x *= 0.85f;
++                    km->aim_sens_y *= 0.85f;
++                    if (km->aim_sens_x < 0.0002f) km->aim_sens_x = 0.0002f;
++                    if (km->aim_sens_y < 0.0002f) km->aim_sens_y = 0.0002f;
++                    LOGI("Keymapper sensitivity -: %.5f", km->aim_sens_x);
++                }
++                return true;
++            }
++
++            if (key == SDLK_F10) {
++                if (down && !event->key.repeat) {
++                    km->aim_sens_x *= 1.15f;
++                    km->aim_sens_y *= 1.15f;
++                    if (km->aim_sens_x > 0.02f) km->aim_sens_x = 0.02f;
++                    if (km->aim_sens_y > 0.02f) km->aim_sens_y = 0.02f;
++                    LOGI("Keymapper sensitivity +: %.5f", km->aim_sens_x);
++                }
++                return true;
++            }
++
++            if (!km->active) {
++                return false;
++            }
++
++            if (event->key.repeat) {
++                if (key == SDLK_W || key == SDLK_A || key == SDLK_S
++                        || key == SDLK_D) {
++                    return true;
++                }
++                for (size_t i = 0; i < km->key_count; ++i) {
++                    if (km->keys[i].keycode == key) {
++                        return true;
++                    }
++                }
++                return false;
++            }
++
++            // WASD joystick
++            if (key == SDLK_W || key == SDLK_A || key == SDLK_S
++                    || key == SDLK_D) {
++                if (key == SDLK_W) km->w_down = down;
++                else if (key == SDLK_A) km->a_down = down;
++                else if (key == SDLK_S) km->s_down = down;
++                else if (key == SDLK_D) km->d_down = down;
++                update_joystick(km);
++                return true;
++            }
++
++            // Mapped action keys
++            for (size_t i = 0; i < km->key_count; ++i) {
++                if (km->keys[i].keycode == key) {
++                    if (down && !km->keys[i].down) {
++                        km->keys[i].down = true;
++                        send_touch(km, SC_KM_PTR_KEY_BASE + i,
++                                   AMOTION_EVENT_ACTION_DOWN,
++                                   km->keys[i].x, km->keys[i].y);
++                    } else if (!down && km->keys[i].down) {
++                        km->keys[i].down = false;
++                        send_touch(km, SC_KM_PTR_KEY_BASE + i,
++                                   AMOTION_EVENT_ACTION_UP,
++                                   km->keys[i].x, km->keys[i].y);
++                    }
++                    return true;
++                }
++            }
++            return false;
++        }
++        case SDL_EVENT_MOUSE_MOTION:
++            if (!km->active || event->motion.which == SDL_TOUCH_MOUSEID) {
++                return false;
++            }
++            handle_aim_motion(km, event->motion.xrel, event->motion.yrel);
++            return true;
++        case SDL_EVENT_MOUSE_WHEEL:
++            if (!km->active) {
++                return false;
++            }
++            if (event->wheel.y > 0.0f && km->has_wheel_up) {
++                send_tap(km, SC_KM_PTR_WHEEL, km->wup_x, km->wup_y);
++            } else if (event->wheel.y < 0.0f && km->has_wheel_down) {
++                send_tap(km, SC_KM_PTR_WHEEL, km->wdn_x, km->wdn_y);
++            }
++            return true;
++        case SDL_EVENT_MOUSE_BUTTON_DOWN:
++        case SDL_EVENT_MOUSE_BUTTON_UP: {
++            if (!km->active || event->button.which == SDL_TOUCH_MOUSEID) {
++                return false;
++            }
++            bool down = (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN);
++            if (event->button.button == SDL_BUTTON_LEFT) {
++                if (down && !km->fire_down) {
++                    km->fire_down = true;
++                    send_touch(km, SC_KM_PTR_FIRE, AMOTION_EVENT_ACTION_DOWN,
++                               km->fire_x, km->fire_y);
++                } else if (!down && km->fire_down) {
++                    km->fire_down = false;
++                    send_touch(km, SC_KM_PTR_FIRE, AMOTION_EVENT_ACTION_UP,
++                               km->fire_x, km->fire_y);
++                }
++                return true;
++            }
++            if (event->button.button == SDL_BUTTON_RIGHT) {
++                if (down && !km->scope_down) {
++                    km->scope_down = true;
++                    send_touch(km, SC_KM_PTR_SCOPE, AMOTION_EVENT_ACTION_DOWN,
++                               km->scope_x, km->scope_y);
++                } else if (!down && km->scope_down) {
++                    km->scope_down = false;
++                    send_touch(km, SC_KM_PTR_SCOPE, AMOTION_EVENT_ACTION_UP,
++                               km->scope_x, km->scope_y);
++                }
++                return true;
++            }
++            if (event->button.button == SDL_BUTTON_X1 && km->has_x1) {
++                if (down && !km->x1_down) {
++                    km->x1_down = true;
++                    send_touch(km, SC_KM_PTR_X1, AMOTION_EVENT_ACTION_DOWN,
++                               km->x1_x, km->x1_y);
++                } else if (!down && km->x1_down) {
++                    km->x1_down = false;
++                    send_touch(km, SC_KM_PTR_X1, AMOTION_EVENT_ACTION_UP,
++                               km->x1_x, km->x1_y);
++                }
++                return true;
++            }
++            if (event->button.button == SDL_BUTTON_X2 && km->has_x2) {
++                if (down && !km->x2_down) {
++                    km->x2_down = true;
++                    send_touch(km, SC_KM_PTR_X2, AMOTION_EVENT_ACTION_DOWN,
++                               km->x2_x, km->x2_y);
++                } else if (!down && km->x2_down) {
++                    km->x2_down = false;
++                    send_touch(km, SC_KM_PTR_X2, AMOTION_EVENT_ACTION_UP,
++                               km->x2_x, km->x2_y);
++                }
++                return true;
++            }
++            if (event->button.button == SDL_BUTTON_MIDDLE && down && km->aim_down) {
++                send_touch(km, SC_KM_PTR_AIM, AMOTION_EVENT_ACTION_UP,
++                           km->aim_cur_x, km->aim_cur_y);
++                km->aim_down = false;
++                return true;
++            }
++            return true;
++        }
++        case SDL_EVENT_TEXT_INPUT:
++            if (km->active) {
++                return true;
++            }
++            return false;
++    }
++
++    return false;
++}
+diff --git a/app/src/keymapper.h b/app/src/keymapper.h
+new file mode 100644
+index 0000000..3d213ee
+--- /dev/null
++++ b/app/src/keymapper.h
+@@ -0,0 +1,97 @@
++#ifndef SC_KEYMAPPER_H
++#define SC_KEYMAPPER_H
++
++#include "common.h"
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <SDL3/SDL_events.h>
++#include <SDL3/SDL_keycode.h>
++
++#include "controller.h"
++
++struct sc_screen;
++
++#define SC_KEYMAPPER_MAX_KEYS 64
++
++struct sc_keymapper_key {
++    SDL_Keycode keycode;
++    float x;
++    float y;
++    bool down;
++};
++
++struct sc_keymapper {
++    bool enabled;
++    bool active; // capture active (toggled with F12)
++    struct sc_screen *screen;
++    struct sc_controller *controller;
++    char base_title[128];
++
++    // Aim (mouse look)
++    float aim_x;
++    float aim_y;
++    float aim_sens_x;
++    float aim_sens_y;
++    float aim_box;
++    bool aim_down;
++    float aim_cur_x;
++    float aim_cur_y;
++
++    // WASD joystick
++    float joy_x;
++    float joy_y;
++    float joy_radius;
++    bool w_down;
++    bool a_down;
++    bool s_down;
++    bool d_down;
++    bool joy_down;
++    float joy_cur_x;
++    float joy_cur_y;
++
++    // Mouse buttons (Left = fire, Right = scope/aim, X1/X2 = side, Wheel)
++    float fire_x;
++    float fire_y;
++    bool fire_down;
++    float scope_x;
++    float scope_y;
++    bool scope_down;
++    bool has_x1;
++    float x1_x;
++    float x1_y;
++    bool x1_down;
++    bool has_x2;
++    float x2_x;
++    float x2_y;
++    bool x2_down;
++    bool has_wheel_up;
++    float wup_x;
++    float wup_y;
++    bool has_wheel_down;
++    float wdn_x;
++    float wdn_y;
++
++    // Mapped action keys
++    struct sc_keymapper_key keys[SC_KEYMAPPER_MAX_KEYS];
++    size_t key_count;
++};
++
++bool
++sc_keymapper_init(struct sc_keymapper *km, struct sc_screen *screen,
++                  struct sc_controller *controller, const char *config_path);
++
++void
++sc_keymapper_set_active(struct sc_keymapper *km, bool active);
++
++void
++sc_keymapper_toggle(struct sc_keymapper *km);
++
++// Return true if the event was consumed by the keymapper
++bool
++sc_keymapper_handle_event(struct sc_keymapper *km, const SDL_Event *event);
++
++void
++sc_keymapper_release_all(struct sc_keymapper *km);
++
++#endif
+diff --git a/app/src/options.c b/app/src/options.c
+index 72c35c5..9283868 100644
+--- a/app/src/options.c
++++ b/app/src/options.c
+@@ -66,7 +66,7 @@ const struct scrcpy_options scrcpy_options_default = {
+     .window_width = 0,
+     .window_height = 0,
+     .display_id = 0,
+-    .background_color = 0x222222, // dark gray
++    .background_color = 0x000000, // pure black (no gray letterbox bars)
+     .video_buffer = 0,
+     .audio_buffer = -1, // depends on the audio format,
+     .audio_output_buffer = SC_TICK_FROM_MS(10),
+@@ -125,6 +125,7 @@ const struct scrcpy_options scrcpy_options_default = {
+     .flex_display = false,
+     .ignore_video_encoder_constraints = false,
+     .update_terminal_title = true,
++    .keymapper = NULL,
+ };
+ 
+ enum sc_orientation
+diff --git a/app/src/options.h b/app/src/options.h
+index 0f8aaaa..df55189 100644
+--- a/app/src/options.h
++++ b/app/src/options.h
+@@ -253,6 +253,7 @@ enum sc_render_fit {
+     SC_RENDER_FIT_LETTERBOX,
+     SC_RENDER_FIT_STRETCHED,
+     SC_RENDER_FIT_UNSCALED,
++    SC_RENDER_FIT_AMBIENT,
+ };
+ 
+ struct sc_port_range {
+@@ -374,6 +375,7 @@ struct scrcpy_options {
+     bool flex_display;
+     bool ignore_video_encoder_constraints;
+     bool update_terminal_title;
++    const char *keymapper;
+ };
+ 
+ extern const struct scrcpy_options scrcpy_options_default;
+diff --git a/app/src/scrcpy.c b/app/src/scrcpy.c
+index a3826ff..3e34f84 100644
+--- a/app/src/scrcpy.c
++++ b/app/src/scrcpy.c
+@@ -823,6 +823,7 @@ aoa_complete:
+             .hwdec_mode = options->hwdec_mode,
+             .fullscreen = options->fullscreen,
+             .start_fps_counter = options->start_fps_counter,
++            .keymapper = options->keymapper,
+         };
+ 
+         if (!sc_screen_init(&s->screen, &screen_params)) {
+diff --git a/app/src/screen.c b/app/src/screen.c
+index e2fa9d2..94b8b42 100644
+--- a/app/src/screen.c
++++ b/app/src/screen.c
+@@ -234,14 +234,22 @@ compute_content_rect(struct sc_size window_size, struct sc_size content_size,
+         rect->h = content_size.height;
+         return;
+     } else if (render_fit == SC_RENDER_FIT_STRETCHED) {
+-        rect->x = 0;
+-        rect->y = 0;
+-        rect->w = window_size.width;
+-        rect->h = window_size.height;
+-        return;
++        bool same_orientation = (content_size.width >= content_size.height)
++                             == (window_size.width >= window_size.height);
++        if (same_orientation) {
++            rect->x = 0;
++            rect->y = 0;
++            rect->w = window_size.width;
++            rect->h = window_size.height;
++            return;
++        }
++        // Portrait content in landscape window: avoid horizontal distortion and
++        // render with exact aspect ratio + ambient blurred sidebars.
+     }
+ 
+-    assert(is_icon || render_fit == SC_RENDER_FIT_LETTERBOX);
++    assert(is_icon || render_fit == SC_RENDER_FIT_LETTERBOX
++                  || render_fit == SC_RENDER_FIT_AMBIENT
++                  || render_fit == SC_RENDER_FIT_STRETCHED);
+ 
+     if (is_optimal_size(window_size, content_size)) {
+         rect->x = 0;
+@@ -276,6 +284,70 @@ sc_screen_update_content_rect(struct sc_screen *screen) {
+                          &screen->rect);
+ }
+ 
++static void
++sc_screen_render_ambient_bg(struct sc_screen *screen, SDL_Texture *texture,
++                              const SDL_FRect *srcrect) {
++    SDL_Renderer *renderer = screen->renderer;
++    int out_w = 0;
++    int out_h = 0;
++    if (!SDL_GetCurrentRenderOutputSize(renderer, &out_w, &out_h)
++            || out_w <= 0 || out_h <= 0) {
++        return;
++    }
++
++    if (screen->rect.w >= out_w - 1.5f && screen->rect.h >= out_h - 1.5f) {
++        return;
++    }
++
++    if (!screen->ambient_tex1) {
++        screen->ambient_tex1 =
++            SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
++                              SDL_TEXTUREACCESS_TARGET, 48, 27);
++        if (screen->ambient_tex1) {
++            SDL_SetTextureScaleMode(screen->ambient_tex1, SDL_SCALEMODE_LINEAR);
++            SDL_SetTextureBlendMode(screen->ambient_tex1, SDL_BLENDMODE_NONE);
++        }
++    }
++    if (!screen->ambient_tex2) {
++        screen->ambient_tex2 =
++            SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
++                              SDL_TEXTUREACCESS_TARGET, 20, 12);
++        if (screen->ambient_tex2) {
++            SDL_SetTextureScaleMode(screen->ambient_tex2, SDL_SCALEMODE_LINEAR);
++            SDL_SetTextureBlendMode(screen->ambient_tex2, SDL_BLENDMODE_NONE);
++            SDL_SetTextureColorMod(screen->ambient_tex2, 115, 115, 115);
++        }
++    }
++    if (!screen->ambient_tex1 || !screen->ambient_tex2) {
++        return;
++    }
++
++    SDL_SetRenderTarget(renderer, screen->ambient_tex1);
++    enum sc_orientation orientation = screen->orientation;
++    if (orientation == SC_ORIENTATION_0) {
++        SDL_FRect dst1 = { 0, 0, 48.f, 27.f };
++        SDL_RenderTexture(renderer, texture, srcrect, &dst1);
++    } else {
++        unsigned cw_rotation = sc_orientation_get_rotation(orientation);
++        double angle = 90.0 * cw_rotation;
++        SDL_FlipMode flip = sc_orientation_is_mirror(orientation)
++                              ? SDL_FLIP_HORIZONTAL : 0;
++        SDL_FRect dst1 = sc_orientation_is_swap(orientation)
++            ? (SDL_FRect) { (48.f - 27.f) / 2.f, (27.f - 48.f) / 2.f, 27.f, 48.f }
++            : (SDL_FRect) { 0, 0, 48.f, 27.f };
++        SDL_RenderTextureRotated(renderer, texture, srcrect, &dst1,
++                                 angle, NULL, flip);
++    }
++
++    SDL_SetRenderTarget(renderer, screen->ambient_tex2);
++    SDL_FRect dst2 = { 0, 0, 20.f, 12.f };
++    SDL_RenderTexture(renderer, screen->ambient_tex1, NULL, &dst2);
++
++    SDL_SetRenderTarget(renderer, NULL);
++    SDL_FRect full = { 0, 0, (float) out_w, (float) out_h };
++    SDL_RenderTexture(renderer, screen->ambient_tex2, NULL, &full);
++}
++
+ // render the texture to the renderer
+ //
+ // Set the update_content_rect flag if the window or content size may have
+@@ -312,6 +384,11 @@ sc_screen_render(struct sc_screen *screen, bool update_content_rect) {
+         frame_rect.w = frame_size.width;
+         frame_rect.h = frame_size.height;
+         srcrect = &frame_rect;
++
++        if (screen->render_fit == SC_RENDER_FIT_AMBIENT
++                || screen->render_fit == SC_RENDER_FIT_STRETCHED) {
++            sc_screen_render_ambient_bg(screen, texture, srcrect);
++        }
+     }
+ 
+     bool ok = false;
+@@ -681,6 +758,8 @@ sc_screen_init(struct sc_screen *screen,
+ 
+     screen->icon_tex = NULL;
+     screen->is_icon_active = false;
++    screen->ambient_tex1 = NULL;
++    screen->ambient_tex2 = NULL;
+     SDL_Surface *icon = sc_icon_load(SC_ICON_FILENAME_SCRCPY);
+     if (icon) {
+         if (!SDL_SetWindowIcon(screen->window, icon)) {
+@@ -730,6 +809,13 @@ sc_screen_init(struct sc_screen *screen,
+ 
+     sc_input_manager_init(&screen->im, &im_params);
+ 
++    if (params->keymapper && params->controller && !params->camera) {
++        sc_keymapper_init(&screen->km, screen, params->controller,
++                          params->keymapper);
++    } else {
++        memset(&screen->km, 0, sizeof(screen->km));
++    }
++
+     // Initialize even if not used for simplicity
+     sc_mouse_capture_init(&screen->mc, screen->window, params->shortcut_mods);
+ 
+@@ -879,6 +965,12 @@ sc_screen_destroy(struct sc_screen *screen) {
+ #ifdef SC_DISPLAY_FORCE_OPENGL_CORE_PROFILE
+     SDL_GL_DestroyContext(screen->gl_context);
+ #endif
++    if (screen->ambient_tex1) {
++        SDL_DestroyTexture(screen->ambient_tex1);
++    }
++    if (screen->ambient_tex2) {
++        SDL_DestroyTexture(screen->ambient_tex2);
++    }
+     // Hardware frames may depend on resources owned by the renderer, so all
+     // frames must be released before this point
+     SDL_DestroyRenderer(screen->renderer);
+@@ -1156,7 +1248,8 @@ sc_screen_resize_to_fit(struct sc_screen *screen) {
+         return;
+     }
+ 
+-    assert(screen->render_fit == SC_RENDER_FIT_LETTERBOX);
++    assert(screen->render_fit == SC_RENDER_FIT_LETTERBOX
++        || screen->render_fit == SC_RENDER_FIT_AMBIENT);
+ 
+     struct sc_size optimal_size =
+         sc_screen_get_optimal_size(screen, window_size, screen->content_size,
+@@ -1232,7 +1325,9 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
+                                                      screen->orientation);
+             sc_screen_show_initial_window(screen);
+ 
+-            if (sc_screen_is_relative_mode(screen)) {
++            if (screen->km.enabled) {
++                sc_keymapper_set_active(&screen->km, true);
++            } else if (sc_screen_is_relative_mode(screen)) {
+                 // Capture mouse on start
+                 sc_mouse_capture_set_active(&screen->mc, true);
+             }
+@@ -1279,6 +1374,9 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
+         case SC_EVENT_DEVICE_DISCONNECTED:
+             assert(!screen->disconnected);
+             screen->disconnected = true;
++            if (screen->km.enabled) {
++                sc_keymapper_set_active(&screen->km, false);
++            }
+             if (!screen->window_shown) {
+                 // No window open
+                 return true;
+@@ -1303,7 +1401,12 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
+             return true;
+     }
+ 
+-    if (sc_screen_is_relative_mode(screen)
++    if (screen->km.enabled
++            && sc_keymapper_handle_event(&screen->km, event)) {
++        return true;
++    }
++
++    if (!screen->km.enabled && sc_screen_is_relative_mode(screen)
+             && sc_mouse_capture_handle_event(&screen->mc, event)) {
+         // The mouse capture handler consumed the event
+         return true;
+diff --git a/app/src/screen.h b/app/src/screen.h
+index 90bec27..1471877 100644
+--- a/app/src/screen.h
++++ b/app/src/screen.h
+@@ -16,6 +16,7 @@
+ #include "fps_counter.h"
+ #include "frame_buffer.h"
+ #include "input_manager.h"
++#include "keymapper.h"
+ #include "mouse_capture.h"
+ #include "options.h"
+ #include "texture.h"
+@@ -50,6 +51,7 @@ struct sc_screen {
+ 
+     struct sc_texture tex;
+     struct sc_input_manager im;
++    struct sc_keymapper km;
+     struct sc_mouse_capture mc; // only used in mouse relative mode
+     struct sc_fps_counter fps_counter;
+ 
+@@ -106,6 +108,9 @@ struct sc_screen {
+     // render icon rather than frame?
+     bool is_icon_active;
+ 
++    SDL_Texture *ambient_tex1;
++    SDL_Texture *ambient_tex2;
++
+     // Track resize requests caused by frame-size changes
+     struct sc_resize_tracker {
+         sc_tick time; // 0 means none
+@@ -151,6 +156,7 @@ struct sc_screen_params {
+ 
+     bool fullscreen;
+     bool start_fps_counter;
++    const char *keymapper;
+ };
+ 
+ // initialize screen, create window, renderer and texture (window is hidden)

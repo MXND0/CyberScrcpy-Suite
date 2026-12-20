@@ -1,0 +1,39 @@
+# Personal config & secrets (NEVER commit)
+CyberScrcpy.config.json
+*.config.json
+*.keystore
+*.jks
+*.idsig
+*.pfx
+*.pem
+*.key
+
+# Build outputs & binaries (publish in GitHub Releases instead)
+dist/
+CyberLink_android/build/
+*.exe
+*.dll
+*.apk
+scrcpy-server
+*.obj
+*.pdb
+/icon.png
+/disconnected.png
+/scrcpy.png
+
+# User data & logs
+Grabaciones/
+Recordings/
+*.mp4
+*.mkv
+*.log
+Keymapper/*.ini
+!Keymapper/Default_FPS.ini
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.vs/
+*.user
