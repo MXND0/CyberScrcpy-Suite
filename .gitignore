@@ -11,6 +11,12 @@ CyberScrcpy.config.json
 # Build outputs & binaries (publish in GitHub Releases instead)
 dist/
 CyberLink_android/build/
+CyberScrcpy_linux/build/
+__pycache__/
+*.pyc
+*.tar.gz
+*.deb
+*.AppImage
 *.exe
 *.dll
 *.apk

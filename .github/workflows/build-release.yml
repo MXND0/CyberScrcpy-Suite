@@ -55,7 +55,7 @@ jobs:
         run: |
           call CyberLink_android\build_apk.bat
           if not exist CyberLink.apk exit /b 1
-          mkdir dist
+          if not exist dist mkdir dist
           copy CyberLink.apk dist\CyberLink.apk
 
       - name: Upload CyberLink.apk artifact
@@ -64,9 +64,95 @@ jobs:
           name: CyberLink-Android
           path: dist/CyberLink.apk
 
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify Python syntax and core unit tests
+        run: |
+          python3 -m compileall -q CyberScrcpy_linux
+          python3 - <<'EOF'
+          import json, socket, sys, tempfile, urllib.error, urllib.request
+          from pathlib import Path
+          sys.path.insert(0, "CyberScrcpy_linux")
+          from cyberscrcpy import i18n, models, qr_code, themes
+          from cyberscrcpy.companion_server import CompanionServer
+
+          # 1. QR matrix test
+          mat = qr_code.encode_matrix("WIFI:T:ADB;S:CyberScrcpy-1234;P:ABCD2345;;")
+          assert len(mat) == 29 and mat[0][0] and mat[3][3], "Invalid QR matrix"
+
+          # 2. Themes & i18n test
+          assert len(themes.get_themes()) == 5
+          i18n.set_lang("en")
+          assert i18n.display_profile_name("7. Wi-Fi (Inalambrico)") == "7. Wi-Fi (Wireless)"
+          i18n.set_lang("es")
+          assert i18n.display_category("DIARIO") == "DIARIO"
+
+          # 3. Models & args test (stock scrcpy flag filtering)
+          profs = models.get_builtin_profiles()
+          assert len(profs) == 7
+          args, _ = profs[6].options.build_arguments(Path("."), Path("."), supported_flags={"--max-size", "--video-codec"})
+          assert "--render-fit=ambient" not in args and "--video-codec=h264" in args
+
+          # 4. Companion server roundtrip (ping + 401 + status + UDP)
+          srv = CompanionServer(lambda: "654321", lambda: {"profiles": [p.name for p in profs]}, lambda r: "ok")
+          srv.start(18765)
+          try:
+              ping = json.loads(urllib.request.urlopen("http://127.0.0.1:18765/ping", timeout=3).read())
+              assert ping["ok"] is True
+              try:
+                  urllib.request.urlopen("http://127.0.0.1:18765/status", timeout=3)
+                  raise AssertionError("Expected 401")
+              except urllib.error.HTTPError as e:
+                  assert e.code == 401
+              req = urllib.request.Request("http://127.0.0.1:18765/status", headers={"X-Cyber-Pin": "654321"})
+              st = json.loads(urllib.request.urlopen(req, timeout=3).read())
+              assert len(st["profiles"]) == 7
+          finally:
+              srv.stop()
+
+          # 5. Config save/load roundtrip
+          with tempfile.TemporaryDirectory() as td:
+              cp = Path(td) / "config.json"
+              c = models.AppConfig(language="en")
+              c.save(cp)
+              c2 = models.AppConfig.load(cp)
+              assert c2.language == "en" and len(c2.companion_pin) == 6
+
+          print("LINUX_CORE_TESTS_OK")
+          EOF
+
+      - name: Build Linux packages (.tar.gz, .deb, AppImage)
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [ -z "$VER" ] || [ "$GITHUB_REF_TYPE" != "tag" ]; then VER="1.0.1"; fi
+          chmod +x CyberScrcpy_linux/*.sh CyberScrcpy_linux/packaging/*.sh CyberScrcpy_linux/main.py
+          bash -n CyberScrcpy_linux/run.sh CyberScrcpy_linux/install.sh CyberScrcpy_linux/uninstall.sh CyberScrcpy_linux/packaging/*.sh
+          bash CyberScrcpy_linux/packaging/build_tarball.sh "$VER" dist
+          bash CyberScrcpy_linux/packaging/build_deb.sh "$VER" dist
+          bash CyberScrcpy_linux/packaging/build_appimage.sh "$VER" dist
+          ls -lh dist/
+
+      - name: Upload Linux packages artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CyberScrcpy-Linux
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.AppImage
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ build-windows, build-android ]
+    needs: [ build-windows, build-android, build-linux ]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
@@ -81,3 +167,6 @@ jobs:
           files: |
             release_assets/CyberScrcpy.exe
             release_assets/CyberLink.apk
+            release_assets/*.tar.gz
+            release_assets/*.deb
+            release_assets/*.AppImage

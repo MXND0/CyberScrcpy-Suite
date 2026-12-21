@@ -103,6 +103,11 @@ Place `CyberScrcpy.exe` (from Releases or compiled from source) inside a folder 
   ```bat
   CyberScrcpy_src\build.bat
   ```
+- **Linux Control Deck (`CyberScrcpy_linux/`):** lightweight pure Python 3 + Tkinter edition (zero `pip` dependencies, supports `VA-API`, `.tar.gz` portable, `.deb`, `AppImage`, and `./install.sh`). See [`CyberScrcpy_linux/README.md`](CyberScrcpy_linux/README.md).
+  ```bash
+  cd CyberScrcpy_linux
+  ./run.sh
+  ```
 - **Android Companion (`CyberLink.apk`):** requires JDK 17+ and Android SDK Command-Line Tools (`JAVA_HOME` / `ANDROID_HOME` auto-detected; generates a local `debug.keystore` automatically).
   ```bat
   CyberLink_android\build_apk.bat

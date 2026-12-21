@@ -1,0 +1,2 @@
+APP_VERSION = "1.0.1"
+DEFAULT_GITHUB_REPO = "MXND0/CyberScrcpy-Suite"
