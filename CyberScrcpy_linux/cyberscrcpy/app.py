@@ -449,7 +449,8 @@ class CyberScrcpyApp:
         cl = self._make_card(inner, t("APP COMPANERA CYBERLINK (OPCIONAL)", "CYBERLINK COMPANION APP (OPTIONAL)"))
         self.var_comp_enabled = tk.BooleanVar(value=self.config.companion_enabled)
         ttk.Checkbutton(cl, text=t("Activar receptor TCP 8765 / UDP 8766 para CyberLink.apk", "Enable TCP 8765 / UDP 8766 receiver for CyberLink.apk"), variable=self.var_comp_enabled, command=self._toggle_companion).pack(anchor="w")
-        self.lbl_comp = tk.Label(cl, text="--", bg=th_bg := self.theme.bg_card, fg=self.theme.accent_primary, font=("DejaVu Sans Mono", 9, "bold"))
+        th_bg = self.theme.bg_card
+        self.lbl_comp = tk.Label(cl, text="--", bg=th_bg, fg=self.theme.accent_primary, font=("DejaVu Sans Mono", 9, "bold"))
         self.lbl_comp.pack(anchor="w", pady=4)
         cb_row = tk.Frame(cl, bg=th_bg)
         cb_row.pack(fill=tk.X)
