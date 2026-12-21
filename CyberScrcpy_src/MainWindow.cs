@@ -59,7 +59,8 @@ namespace CyberScrcpy
         private Button _btnHudRestart;
 
         // Tray & Multi-device state
-        private const string APP_VERSION = "1.0.0";
+        private const string APP_VERSION = "1.0.1";
+        private TabControl _mainTabs;
         private System.Windows.Forms.NotifyIcon _trayIcon;
         private string _activeDeviceName = "Android";
         private DeviceTelemetry _lastTelemetry;
@@ -582,7 +583,7 @@ namespace CyberScrcpy
             grid.Children.Add(left);
 
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _cbLang = new ComboBox { Width = 54, Height = 28, FontSize = 11, Margin = new Thickness(0, 0, 8, 0), ToolTip = I18n.T("Idioma (reinicia para aplicar todo)", "Language (restart to apply everywhere)") };
+            _cbLang = new ComboBox { Width = 54, Height = 28, FontSize = 11, Margin = new Thickness(0, 0, 8, 0), ToolTip = I18n.T("Cambiar idioma (ES / EN)", "Switch language (ES / EN)") };
             _cbLang.Items.Add("ES");
             _cbLang.Items.Add("EN");
             _cbLang.SelectedIndex = I18n.IsEnglish ? 1 : 0;
@@ -595,7 +596,7 @@ namespace CyberScrcpy
                     _config.Language = newLang;
                     I18n.CurrentLang = newLang;
                     SaveConfig();
-                    AppendLog(I18n.T("[IDIOMA] Guardado Espanol. Reinicia CyberScrcpy para traducir toda la interfaz.", "[LANG] Saved English. Restart CyberScrcpy to translate the full UI."));
+                    Dispatcher.BeginInvoke(new Action(RebuildUiForLanguage));
                 }
             };
             right.Children.Add(_cbLang);
@@ -666,6 +667,31 @@ namespace CyberScrcpy
             return btn;
         }
 
+        private void RebuildUiForLanguage()
+        {
+            var savedOpt = ReadOptionsFromUi();
+            string savedProf = _selectedProfileObj != null ? _selectedProfileObj.Name : _config.LastProfileName;
+            int savedTab = _mainTabs != null ? _mainTabs.SelectedIndex : 0;
+            string savedLog = _txtTerminalLog != null ? _txtTerminalLog.Text : "";
+            string savedTheme = _config != null ? _config.ThemeName : _themes[0].Name;
+            bool isStreaming = (_activeScrcpy != null && !_activeScrcpy.HasExited);
+
+            _isLoadingUi = true;
+            BuildWindowChromeAndLayout();
+            ApplySelectedTheme(savedTheme);
+            RefreshProfilesList(savedProf);
+            LoadOptionsToUi(savedOpt);
+            if (_mainTabs != null && savedTab >= 0 && savedTab < _mainTabs.Items.Count) _mainTabs.SelectedIndex = savedTab;
+            if (_txtTerminalLog != null && !string.IsNullOrEmpty(savedLog)) { _txtTerminalLog.Text = savedLog; _txtTerminalLog.ScrollToEnd(); }
+            if (_btnLaunch != null) _btnLaunch.IsEnabled = !isStreaming;
+            if (_btnTest5s != null) _btnTest5s.IsEnabled = !isStreaming;
+            if (_btnStop != null) _btnStop.IsEnabled = isStreaming;
+            UpdateCompanionInfoText();
+            UpdateCommandPreview();
+            _isLoadingUi = false;
+            RefreshDeviceStatusAsync();
+        }
+
         private void ToggleMaximize()
         {
             if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
@@ -700,7 +726,7 @@ namespace CyberScrcpy
             };
             _bdStatusBadge.SetResourceReference(Border.BorderBrushProperty, "AccentSecondaryBrush");
             _bdStatusBadge.SetResourceReference(Border.BackgroundProperty, "BgInputBrush");
-            _txtStatusBadge = new TextBlock { Text = "ESCANEANDO...", FontSize = 11, FontWeight = FontWeights.Bold };
+            _txtStatusBadge = new TextBlock { Text = I18n.T("ESCANEANDO...", "SCANNING..."), FontSize = 11, FontWeight = FontWeights.Bold };
             _txtStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, "AccentSecondaryBrush");
             _bdStatusBadge.Child = _txtStatusBadge;
             Grid.SetColumn(_bdStatusBadge, 0);
@@ -708,7 +734,7 @@ namespace CyberScrcpy
 
             _txtTelemetry = new TextBlock
             {
-                Text = "Buscando dispositivo Android por ADB...",
+                Text = I18n.T("Buscando dispositivo Android por ADB...", "Searching for Android device via ADB..."),
                 FontSize = 11.5,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -754,7 +780,7 @@ namespace CyberScrcpy
             _cbLinkMode = new ComboBox { Width = 132, Height = 28, FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
             _cbLinkMode.Items.Add("USB (-d)");
             _cbLinkMode.Items.Add("Wi-Fi (-e)");
-            _cbLinkMode.Items.Add("Activar Wi-Fi");
+            _cbLinkMode.Items.Add(I18n.T("Activar Wi-Fi", "Enable Wi-Fi"));
             _cbLinkMode.SelectionChanged += delegate
             {
                 if (_txtWifiIp != null)
@@ -770,7 +796,7 @@ namespace CyberScrcpy
                 Width = 118,
                 Height = 28,
                 FontSize = 11,
-                ToolTip = "IP opcional (ej. 192.168.1.50). Dejar vacio para usar Wi-Fi ya conectado.",
+                ToolTip = I18n.T("IP opcional (ej. 192.168.1.50). Dejar vacio para usar Wi-Fi ya conectado.", "Optional IP (e.g. 192.168.1.50). Leave empty to use active Wi-Fi."),
                 Margin = new Thickness(0, 0, 6, 0)
             };
             _txtWifiIp.TextChanged += delegate { OnAnyOptionChanged(); };
@@ -778,17 +804,17 @@ namespace CyberScrcpy
 
             _chkLockLink = new CheckBox
             {
-                Content = "Fijar",
+                Content = I18n.T("Fijar", "Lock"),
                 FontSize = 11,
                 IsChecked = (_config != null && _config.LockLinkMode),
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 6, 0),
-                ToolTip = "Mantiene USB o Wi-Fi aunque cambies entre perfiles"
+                ToolTip = I18n.T("Mantiene USB o Wi-Fi aunque cambies entre perfiles", "Keep USB or Wi-Fi when switching profiles")
             };
             _chkLockLink.Checked += delegate { if (_config != null) _config.LockLinkMode = true; };
             _chkLockLink.Unchecked += delegate { if (_config != null) _config.LockLinkMode = false; };
             row2.Children.Add(_chkLockLink);
-            row2.Children.Add(MakeHelpBtn("Enlace de Conexion (USB / Wi-Fi)", "Elige como conectar el telefono:\n• USB (-d): Maximo rendimiento y cero retraso por cable.\n• Wi-Fi (-e): Sin cable tras activar TCP/IP o emparejar IP.\n• Fijar: Mantiene USB o Wi-Fi aunque cambies de perfil."));
+            row2.Children.Add(MakeHelpBtn(I18n.T("Enlace de Conexion (USB / Wi-Fi)", "Connection Link (USB / Wi-Fi)"), I18n.T("Elige como conectar el telefono:\n• USB (-d): Maximo rendimiento y cero retraso por cable.\n• Wi-Fi (-e): Sin cable tras activar TCP/IP o emparejar IP.\n• Fijar: Mantiene USB o Wi-Fi aunque cambies de perfil.", "Choose how to connect your phone:\n• USB (-d): Best performance and zero cable lag.\n• Wi-Fi (-e): Wireless after TCP/IP or pairing.\n• Lock: Keeps USB or Wi-Fi across profile switches.")));
 
             _btnHudRefresh = MakeSmallBtn(I18n.T("Actualizar", "Refresh"), delegate { RefreshDeviceStatusAsync(); });
             _btnHudClean = MakeSmallBtn(I18n.T("Limpiar ADB", "Clean ADB"), async delegate { await CleanAdbFromUiAsync(); });
@@ -840,14 +866,14 @@ namespace CyberScrcpy
             var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 0, 0, 6) };
             var header = new TextBlock
             {
-                Text = "MODOS BASE (DOBLE CLIC = TRANSMITIR)",
+                Text = I18n.T("MODOS BASE (DOBLE CLIC = TRANSMITIR)", "PRESETS (DOUBLE-CLICK = START)"),
                 FontSize = 10.5,
                 FontWeight = FontWeights.Bold,
                 VerticalAlignment = VerticalAlignment.Center
             };
             header.SetResourceReference(TextBlock.ForegroundProperty, "AccentPrimaryBrush");
             headerRow.Children.Add(header);
-            headerRow.Children.Add(MakeHelpBtn("Modos Base y Perfiles", "Elige un modo base limpio y ajustalo con los controles de la derecha.\n• Restaurar: vuelve al perfil original si tocaste de mas.\n• + Guardar: guarda tu combinacion como perfil propio."));
+            headerRow.Children.Add(MakeHelpBtn(I18n.T("Modos Base y Perfiles", "Presets & Profiles"), I18n.T("Elige un modo base limpio y ajustalo con los controles de la derecha.\n• Restaurar: vuelve al perfil original si tocaste de mas.\n• + Nuevo: guarda tu combinacion como perfil propio.", "Pick a clean preset and fine-tune it on the right.\n• Restore: reverts unsaved edits.\n• + New: saves your setup as a custom profile.")));
             Grid.SetRow(headerRow, 0);
             grid.Children.Add(headerRow);
 
@@ -868,18 +894,16 @@ namespace CyberScrcpy
             var curHdr = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
             var lblCur = new TextBlock
             {
-                Text = "EDITAR PERFIL SELECCIONADO:",
+                Text = I18n.T("EDITAR PERFIL SELECCIONADO:", "EDIT SELECTED PROFILE:"),
                 FontSize = 10,
                 FontWeight = FontWeights.Bold,
                 VerticalAlignment = VerticalAlignment.Center
             };
             lblCur.SetResourceReference(TextBlock.ForegroundProperty, "AccentSecondaryBrush");
             curHdr.Children.Add(lblCur);
-            curHdr.Children.Add(MakeHelpBtn("Editar Perfil Base o Propio",
-                "Guarda tus cambios (Video, Franjas, Keymapper o Avanzado) directo en el perfil seleccionado:\n" +
-                "• Guardar aqui: actualiza el Modo Base o perfil propio actual.\n" +
-                "• Restaurar: deshace cambios recientes sin guardar.\n" +
-                "• De Fabrica / Borrar: devuelve un Modo Base editado a sus valores originales o borra un perfil propio."));
+            curHdr.Children.Add(MakeHelpBtn(I18n.T("Editar Perfil Base o Propio", "Edit Built-In or Custom Profile"),
+                I18n.T("Guarda tus cambios (Video, Franjas, Keymapper o Avanzado) directo en el perfil seleccionado:\n• Guardar aqui: actualiza el Modo Base o perfil propio actual.\n• Restaurar: deshace cambios recientes sin guardar.\n• De Fabrica / Borrar: devuelve un Modo Base editado a sus valores originales o borra un perfil propio.",
+                "Save your tweaks directly into the selected profile:\n• Save here: updates the current preset or custom profile.\n• Restore: discards unsaved changes.\n• Default / Delete: resets an edited preset or deletes a custom profile.")));
             saveBox.Children.Add(curHdr);
 
             var curRow = new Grid { Margin = new Thickness(0, 0, 0, 7) };
@@ -891,32 +915,32 @@ namespace CyberScrcpy
 
             var btnSaveSelected = new Button
             {
-                Content = "Guardar aqui",
+                Content = I18n.T("Guardar aqui", "Save here"),
                 Height = 28,
                 Padding = new Thickness(6, 2, 6, 2),
                 FontSize = 11,
                 FontWeight = FontWeights.Bold,
-                ToolTip = "Guarda todos tus cambios actuales dentro del perfil seleccionado (incluso los Modos Base)"
+                ToolTip = I18n.T("Guarda todos tus cambios actuales dentro del perfil seleccionado (incluso los Modos Base)", "Save current changes into the selected profile")
             };
             btnSaveSelected.Style = (Style)Application.Current.Resources["CyberButton"];
             btnSaveSelected.Click += OnSaveToCurrentProfile;
             Grid.SetColumn(btnSaveSelected, 0);
             curRow.Children.Add(btnSaveSelected);
 
-            _btnResetProfile = new Button { Content = "Restaurar", Height = 28, Padding = new Thickness(6, 2, 6, 2), FontSize = 11, ToolTip = "Descarta cambios sin guardar del perfil seleccionado" };
+            _btnResetProfile = new Button { Content = I18n.T("Restaurar", "Restore"), Height = 28, Padding = new Thickness(6, 2, 6, 2), FontSize = 11, ToolTip = I18n.T("Descarta cambios sin guardar del perfil seleccionado", "Discard unsaved changes") };
             _btnResetProfile.Style = (Style)Application.Current.Resources["CyberButton"];
             _btnResetProfile.Click += delegate
             {
                 if (_selectedProfileObj != null)
                 {
                     ApplyProfileWithLinkLock(_selectedProfileObj);
-                    AppendLog("[PERFIL] Valores recargados de: " + _selectedProfileObj.Name);
+                    AppendLog("[PERFIL] " + _selectedProfileObj.Name);
                 }
             };
             Grid.SetColumn(_btnResetProfile, 2);
             curRow.Children.Add(_btnResetProfile);
 
-            _btnDeleteProfile = new Button { Content = "De Fabrica", Height = 28, Padding = new Thickness(6, 2, 6, 2), FontSize = 11, IsEnabled = false };
+            _btnDeleteProfile = new Button { Content = I18n.T("De Fabrica", "Default"), Height = 28, Padding = new Thickness(6, 2, 6, 2), FontSize = 11, IsEnabled = false };
             _btnDeleteProfile.Style = (Style)Application.Current.Resources["CyberAlertButton"];
             _btnDeleteProfile.Click += OnDeleteOrResetFactoryProfile;
             Grid.SetColumn(_btnDeleteProfile, 4);
@@ -925,7 +949,7 @@ namespace CyberScrcpy
 
             var lblNew = new TextBlock
             {
-                Text = "O CREAR PERFIL NUEVO:",
+                Text = I18n.T("O CREAR PERFIL NUEVO:", "OR CREATE NEW PROFILE:"),
                 FontSize = 9.5,
                 FontWeight = FontWeights.Bold,
                 Margin = new Thickness(0, 0, 0, 3)
@@ -938,11 +962,11 @@ namespace CyberScrcpy
             newRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
             newRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            _txtNewProfileName = new TextBox { Height = 27, FontSize = 11, ToolTip = "Escribe un nombre para duplicar como perfil propio" };
+            _txtNewProfileName = new TextBox { Height = 27, FontSize = 11, ToolTip = I18n.T("Escribe un nombre para duplicar como perfil propio", "Type a name to save as custom profile") };
             Grid.SetColumn(_txtNewProfileName, 0);
             newRow.Children.Add(_txtNewProfileName);
 
-            var btnNew = new Button { Content = "+ Nuevo", Height = 27, Padding = new Thickness(8, 2, 8, 2), FontSize = 11 };
+            var btnNew = new Button { Content = I18n.T("+ Nuevo", "+ New"), Height = 27, Padding = new Thickness(8, 2, 8, 2), FontSize = 11 };
             btnNew.Style = (Style)Application.Current.Resources["CyberButton"];
             btnNew.Click += OnSaveCustomProfile;
             Grid.SetColumn(btnNew, 2);
@@ -957,14 +981,14 @@ namespace CyberScrcpy
 
         private UIElement BuildRightTabs()
         {
-            var tabs = new TabControl();
+            _mainTabs = new TabControl();
 
-            tabs.Items.Add(MakeTab("INICIO RAPIDO", BuildQuickStartTab()));
-            tabs.Items.Add(MakeTab("KEYMAPPER", BuildKeymapperTab()));
-            tabs.Items.Add(MakeTab("AVANZADO", BuildAdvancedTab()));
-            tabs.Items.Add(MakeTab("CONEXION Y TERMINAL", BuildToolsTerminalTab()));
+            _mainTabs.Items.Add(MakeTab(I18n.T("INICIO RAPIDO", "QUICK START"), BuildQuickStartTab()));
+            _mainTabs.Items.Add(MakeTab("KEYMAPPER", BuildKeymapperTab()));
+            _mainTabs.Items.Add(MakeTab(I18n.T("AVANZADO", "ADVANCED"), BuildAdvancedTab()));
+            _mainTabs.Items.Add(MakeTab(I18n.T("CONEXION Y TERMINAL", "CONNECTION & TERMINAL"), BuildToolsTerminalTab()));
 
-            return tabs;
+            return _mainTabs;
         }
 
         private TabItem MakeTab(string header, UIElement content)
@@ -1158,8 +1182,8 @@ namespace CyberScrcpy
             var sp1 = new StackPanel();
 
             _cbDisplayMode = new ComboBox { Height = 30 };
-            _cbDisplayMode.Items.Add("Espejo del Telefono (Juegos / Pantalla Real)");
-            _cbDisplayMode.Items.Add("Escritorio Virtual 16:9 (PC / Multiventana)");
+            _cbDisplayMode.Items.Add(I18n.T("Espejo del Telefono (Juegos / Pantalla Real)", "Phone Mirror (Games / Real Display)"));
+            _cbDisplayMode.Items.Add(I18n.T("Escritorio Virtual 16:9 (PC / Multiventana)", "Virtual Desktop 16:9 (PC / Multi-Window)"));
             _cbDisplayMode.SelectionChanged += delegate
             {
                 if (_isLoadingUi) return;
@@ -1181,39 +1205,43 @@ namespace CyberScrcpy
                 UpdateContextUiStates();
                 OnAnyOptionChanged();
             };
-            sp1.Children.Add(MakeTwoColRow("Modo de Pantalla:", _cbDisplayMode,
-                "Modo de Pantalla",
-                "Define como se proyecta Android en tu PC:\n• Espejo: Muestra la misma pantalla del telefono (ideal para juegos, Keymapper y apagar pantalla fisica).\n• Escritorio Virtual 16:9: Crea un monitor virtual independiente estilo PC sin afectar la pantalla del celular."));
+            sp1.Children.Add(MakeTwoColRow(I18n.T("Modo de Pantalla:", "Display Mode:"), _cbDisplayMode,
+                I18n.T("Modo de Pantalla", "Display Mode"),
+                I18n.T("Define como se proyecta Android en tu PC:\n• Espejo: Muestra la misma pantalla del telefono (ideal para juegos, Keymapper y apagar pantalla fisica).\n• Escritorio Virtual 16:9: Crea un monitor virtual independiente estilo PC sin afectar la pantalla del celular.",
+                "Defines how Android displays on your PC:\n• Mirror: Shows the phone screen directly.\n• Virtual Desktop 16:9: Opens an independent PC-style desktop window.")));
 
             _cbResolution = new ComboBox { Height = 30 };
             PopulateResolutionChoices(false, "1600");
             _cbResolution.SelectionChanged += delegate { OnAnyOptionChanged(); };
-            sp1.Children.Add(MakeTwoColRow("Resolucion de Video:", _cbResolution,
-                "Resolucion de Video",
-                "Controla la nitidez de transmision.\n• En Espejo 720p (1600): Maximo equilibrio entre nitidez y 60 FPS sin tirones.\n• En Espejo 1080p (2400): Maximo detalle Full HD.\n• En Escritorio 16:9: 1920x1080 da mas espacio para apps y ventanas."));
+            sp1.Children.Add(MakeTwoColRow(I18n.T("Resolucion de Video:", "Video Resolution:"), _cbResolution,
+                I18n.T("Resolucion de Video", "Video Resolution"),
+                I18n.T("Controla la nitidez de transmision.\n• En Espejo 720p (1600): Maximo equilibrio entre nitidez y 60 FPS sin tirones.\n• En Espejo 1080p (2400): Maximo detalle Full HD.\n• En Escritorio 16:9: 1920x1080 da mas espacio para apps y ventanas.",
+                "Controls stream sharpness.\n• 1600: Best balance between clarity and smooth 60 FPS.\n• 2400: Full HD detail.\n• Virtual 1920x1080: More workspace for windows.")));
 
             _cbRenderFit = new ComboBox { Height = 30 };
-            _cbRenderFit.Items.Add("Llenar 100% pantalla (Stretch - Sin franjas en juegos)");
-            _cbRenderFit.Items.Add("Proporcion Real + Franjas Difuminadas (Ambilight)");
-            _cbRenderFit.Items.Add("Proporcion Real + Bordes Negros (Letterbox)");
-            _cbRenderFit.Items.Add("Tamano 1:1 Sin Escalar (Unscaled)");
+            _cbRenderFit.Items.Add(I18n.T("Llenar 100% pantalla (Stretch - Sin franjas en juegos)", "Fill 100% screen (Stretch - Landscape games)"));
+            _cbRenderFit.Items.Add(I18n.T("Proporcion Real + Franjas Difuminadas (Ambilight)", "Keep Aspect Ratio + Blurred Bars (Ambilight)"));
+            _cbRenderFit.Items.Add(I18n.T("Proporcion Real + Bordes Negros (Letterbox)", "Keep Aspect Ratio + Black Bars (Letterbox)"));
+            _cbRenderFit.Items.Add(I18n.T("Tamano 1:1 Sin Escalar (Unscaled)", "1:1 Unscaled"));
             _cbRenderFit.SelectionChanged += delegate { OnAnyOptionChanged(); };
-            sp1.Children.Add(MakeTwoColRow("Ajuste y Franjas:", _cbRenderFit,
-                "Ajuste de Pantalla y Franjas",
-                "Elige que pasa al maximizar o pulsar Alt+F (Pantalla Completa):\n• Llenar 100% (Stretch): Estira suavemente solo en juegos/contenido horizontal; en pantalla vertical mantiene proporcion con Ambilight para no ensanchar.\n• Franjas Difuminadas (Ambilight): Mantiene proporcion exacta y rellena las franjas con un desenfoque dinamico del contenido (ideal en vertical / Uso Diario / Wi-Fi).\n• Bordes Negros: Franjas negras clasicas.\n• 1:1 Unscaled: No reescala la imagen."));
+            sp1.Children.Add(MakeTwoColRow(I18n.T("Ajuste y Franjas:", "Scaling & Bars:"), _cbRenderFit,
+                I18n.T("Ajuste de Pantalla y Franjas", "Scaling & Borders"),
+                I18n.T("Elige que pasa al maximizar o pulsar Alt+F (Pantalla Completa):\n• Llenar 100% (Stretch): Estira suavemente solo en juegos/contenido horizontal; en pantalla vertical mantiene proporcion con Ambilight para no ensanchar.\n• Franjas Difuminadas (Ambilight): Mantiene proporcion exacta y rellena las franjas con un desenfoque dinamico del contenido (ideal en vertical / Uso Diario / Wi-Fi).\n• Bordes Negros: Franjas negras clasicas.\n• 1:1 Unscaled: No reescala la imagen.",
+                "Controls maximize / Alt+F fullscreen behavior:\n• Stretch: Fills screen only for landscape content; portrait stays proportioned with Ambilight.\n• Ambilight: Exact aspect ratio with dynamic blurred sidebars.\n• Letterbox: Classic black bars.\n• Unscaled: 1:1 native pixels.")));
 
             _cbFps = new ComboBox { Height = 30 };
-            _cbFps.Items.Add("30 FPS (Ahorro / Wi-Fi lento)");
-            _cbFps.Items.Add("45 FPS (Intermedio Wi-Fi)");
+            _cbFps.Items.Add(I18n.T("30 FPS (Ahorro / Wi-Fi lento)", "30 FPS (Power save / Slow Wi-Fi)"));
+            _cbFps.Items.Add(I18n.T("45 FPS (Intermedio Wi-Fi)", "45 FPS (Balanced Wi-Fi)"));
             _cbFps.Items.Add("50 FPS");
-            _cbFps.Items.Add("60 FPS (Recomendado Monitor 60Hz)");
+            _cbFps.Items.Add(I18n.T("60 FPS (Recomendado Monitor 60Hz)", "60 FPS (Recommended 60Hz)"));
             _cbFps.Items.Add("90 FPS");
             _cbFps.Items.Add("120 FPS");
-            _cbFps.Items.Add("Sin limite");
+            _cbFps.Items.Add(I18n.T("Sin limite", "Unlimited"));
             _cbFps.SelectionChanged += delegate { OnAnyOptionChanged(); };
-            sp1.Children.Add(MakeTwoColRow("Tasa de Cuadros (FPS):", _cbFps,
-                "Tasa de Cuadros (FPS)",
-                "Limita los cuadros por segundo enviados desde el telefono.\n• 60 FPS coincide con el monitor de tu laptop.\n• 45 FPS o 30 FPS reduce carga y retraso si el Wi-Fi esta saturado."));
+            sp1.Children.Add(MakeTwoColRow(I18n.T("Tasa de Cuadros (FPS):", "Frame Rate (FPS):"), _cbFps,
+                I18n.T("Tasa de Cuadros (FPS)", "Frame Rate (FPS)"),
+                I18n.T("Limita los cuadros por segundo enviados desde el telefono.\n• 60 FPS coincide con el monitor de tu laptop.\n• 45 FPS o 30 FPS reduce carga y retraso si el Wi-Fi esta saturado.",
+                "Caps frames per second sent by the phone.\n• 60 FPS matches standard 60Hz monitors.\n• 45 or 30 FPS eases Wi-Fi load.")));
 
             var brGrid = new Grid();
             brGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1240,11 +1268,12 @@ namespace CyberScrcpy
             brGrid.Children.Add(_slBitrate);
             brGrid.Children.Add(_txtBitrateVal);
             brGrid.Children.Add(quickBr);
-            sp1.Children.Add(MakeTwoColRow("Calidad / Bitrate:", brGrid,
-                "Calidad / Bitrate de Video",
-                "Cantidad de datos de video por segundo (en Mbps).\n• 8M: Ligero para Wi-Fi o escenas tranquilas.\n• 12M: Ideal para juegos 60 FPS por cable sin pixelarse.\n• 16M+: Maxima nitidez en 1080p."));
+            sp1.Children.Add(MakeTwoColRow(I18n.T("Calidad / Bitrate:", "Quality / Bitrate:"), brGrid,
+                I18n.T("Calidad / Bitrate de Video", "Video Bitrate"),
+                I18n.T("Cantidad de datos de video por segundo (en Mbps).\n• 8M: Ligero para Wi-Fi o escenas tranquilas.\n• 12M: Ideal para juegos 60 FPS por cable sin pixelarse.\n• 16M+: Maxima nitidez en 1080p.",
+                "Video data rate per second (Mbps).\n• 8M: Light for Wi-Fi.\n• 12M: Ideal for sharp USB 60 FPS gaming.\n• 16M+: Max sharpness at 1080p.")));
 
-            root.Children.Add(MakeSectionCard("PANTALLA, RESOLUCION Y FLUIDEZ", sp1));
+            root.Children.Add(MakeSectionCard(I18n.T("PANTALLA, RESOLUCION Y FLUIDEZ", "DISPLAY, RESOLUTION & FLUIDITY"), sp1));
 
             // Card 2: 4 Interruptores Rapidos
             var spQuick = new StackPanel();
@@ -1255,7 +1284,7 @@ namespace CyberScrcpy
             quickGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             var p00 = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 8, 6) };
-            _chkTurnScreenOff = new CheckBox { Content = "Apagar pantalla del telefono", Margin = new Thickness(0) };
+            _chkTurnScreenOff = new CheckBox { Content = I18n.T("Apagar pantalla del telefono", "Turn phone screen off"), Margin = new Thickness(0) };
             _chkTurnScreenOff.Checked += delegate { OnAnyOptionChanged(); };
             _chkTurnScreenOff.Unchecked += delegate { OnAnyOptionChanged(); };
             p00.Children.Add(_chkTurnScreenOff);
@@ -1263,23 +1292,23 @@ namespace CyberScrcpy
             Grid.SetRow(p00, 0); Grid.SetColumn(p00, 0); quickGrid.Children.Add(p00);
 
             var p01 = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 6) };
-            _chkFullscreen = new CheckBox { Content = "Iniciar en Pantalla Completa", Margin = new Thickness(0) };
+            _chkFullscreen = new CheckBox { Content = I18n.T("Iniciar en Pantalla Completa", "Start in Fullscreen"), Margin = new Thickness(0) };
             _chkFullscreen.Checked += delegate { OnAnyOptionChanged(); };
             _chkFullscreen.Unchecked += delegate { OnAnyOptionChanged(); };
             p01.Children.Add(_chkFullscreen);
-            p01.Children.Add(MakeHelpBtn("Iniciar en Pantalla Completa", "Si esta apagado abre en ventana normal y puedes maximizar o pulsar Alt+F cuando quieras.\nSi esta activo entra directo en Pantalla Completa desde el inicio."));
+            p01.Children.Add(MakeHelpBtn(I18n.T("Iniciar en Pantalla Completa", "Start in Fullscreen"), I18n.T("Si esta apagado abre en ventana normal y puedes maximizar o pulsar Alt+F cuando quieras.\nSi esta activo entra directo en Pantalla Completa desde el inicio.", "Opens in a normal window when unchecked (press Alt+F anytime). Starts directly in fullscreen when checked.")));
             Grid.SetRow(p01, 0); Grid.SetColumn(p01, 1); quickGrid.Children.Add(p01);
 
             var p10 = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 8, 4) };
-            _chkAudio = new CheckBox { Content = "Sonido del telefono en la PC", Margin = new Thickness(0) };
+            _chkAudio = new CheckBox { Content = I18n.T("Sonido del telefono en la PC", "Forward phone audio to PC"), Margin = new Thickness(0) };
             _chkAudio.Checked += delegate { OnAnyOptionChanged(); UpdateContextUiStates(); };
             _chkAudio.Unchecked += delegate { OnAnyOptionChanged(); UpdateContextUiStates(); };
             p10.Children.Add(_chkAudio);
-            p10.Children.Add(MakeHelpBtn("Audio en la PC", "Transmite el audio del juego/apps a los altavoces o audifonos de tu laptop. Desactivarlo libera algo de CPU si juegas sin sonido o con audifonos en el celular."));
+            p10.Children.Add(MakeHelpBtn(I18n.T("Audio en la PC", "PC Audio Forwarding"), I18n.T("Transmite el audio del juego/apps a los altavoces o audifonos de tu laptop. Desactivarlo libera algo de CPU si juegas sin sonido o con audifonos en el celular.", "Streams Android audio to your PC speakers/headphones. Turning it off saves a bit of CPU.")));
             Grid.SetRow(p10, 1); Grid.SetColumn(p10, 0); quickGrid.Children.Add(p10);
 
             var p11 = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
-            _chkKeymapperEnabled = new CheckBox { Content = "Keymapper Tactil (WASD + F12)", Margin = new Thickness(0) };
+            _chkKeymapperEnabled = new CheckBox { Content = I18n.T("Keymapper Tactil (WASD + F12)", "Touch Keymapper (WASD + F12)"), Margin = new Thickness(0) };
             _chkKeymapperEnabled.Checked += delegate
             {
                 if (_isLoadingUi) return;
@@ -1308,7 +1337,7 @@ namespace CyberScrcpy
             _txtModeHint.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
             spQuick.Children.Add(_txtModeHint);
 
-            root.Children.Add(MakeSectionCard("4 INTERRUPTORES RAPIDOS", spQuick));
+            root.Children.Add(MakeSectionCard(I18n.T("4 INTERRUPTORES RAPIDOS", "4 QUICK SWITCHES"), spQuick));
             return root;
         }
 
@@ -1353,58 +1382,58 @@ namespace CyberScrcpy
             };
             Grid.SetColumn(_slDpi, 0); Grid.SetColumn(_txtDpiVal, 1);
             dpiRow.Children.Add(_slDpi); dpiRow.Children.Add(_txtDpiVal);
-            spVid.Children.Add(MakeTwoColRow("DPI Escritorio Virtual:", dpiRow,
-                "DPI del Escritorio Virtual",
-                "Controla el tamano de iconos, botones y textos solo en Modo Escritorio Virtual 16:9.\n• 160–180 dpi: Tamano equilibrado tipo PC.\n• 120–140 dpi: Mas pequeno y con mas espacio.\n(No afecta al Modo Espejo)."));
+            spVid.Children.Add(MakeTwoColRow(I18n.T("DPI Escritorio Virtual:", "Virtual Desktop DPI:"), dpiRow,
+                I18n.T("DPI del Escritorio Virtual", "Virtual Desktop DPI"),
+                I18n.T("Controla el tamano de iconos, botones y textos solo en Modo Escritorio Virtual 16:9.", "Controls icon and text scale in Virtual Desktop 16:9 mode.")));
 
             _cbHwdec = new ComboBox { Height = 30 };
-            _cbHwdec.Items.Add("Auto (GPU D3D11VA si soporta - Recomendado)");
-            _cbHwdec.Items.Add("Forzar GPU Windows (D3D11VA)");
-            _cbHwdec.Items.Add("Software (Solo CPU)");
+            _cbHwdec.Items.Add(I18n.T("Auto (GPU D3D11VA si soporta - Recomendado)", "Auto (D3D11VA GPU if supported - Recommended)"));
+            _cbHwdec.Items.Add(I18n.T("Forzar GPU Windows (D3D11VA)", "Force Windows GPU (D3D11VA)"));
+            _cbHwdec.Items.Add(I18n.T("Software (Solo CPU)", "Software (CPU only)"));
             _cbHwdec.SelectionChanged += delegate { OnAnyOptionChanged(); };
-            spVid.Children.Add(MakeTwoColRow("Decodificacion Hardware:", _cbHwdec,
-                "Decodificacion Hardware",
-                "Usa la GPU de tu PC (D3D11VA) para decodificar el video en lugar de cargar el CPU. Dejalo en Auto salvo para diagnostico."));
+            spVid.Children.Add(MakeTwoColRow(I18n.T("Decodificacion Hardware:", "Hardware Decoding:"), _cbHwdec,
+                I18n.T("Decodificacion Hardware", "Hardware Decoding"),
+                I18n.T("Usa la GPU de tu PC (D3D11VA) para decodificar el video en lugar de cargar el CPU. Dejalo en Auto salvo para diagnostico.", "Uses your PC GPU (D3D11VA) to decode video instead of CPU.")));
 
             _cbRender = new ComboBox { Height = 30 };
-            _cbRender.Items.Add("Auto (Direct3D 11 + GPU D3D11VA - Recomendado)");
-            _cbRender.Items.Add("OpenGL (Sin D3D11VA)");
+            _cbRender.Items.Add(I18n.T("Auto (Direct3D 11 + GPU D3D11VA - Recomendado)", "Auto (Direct3D 11 + D3D11VA - Recommended)"));
+            _cbRender.Items.Add(I18n.T("OpenGL (Sin D3D11VA)", "OpenGL (No D3D11VA)"));
             _cbRender.Items.Add("Direct3D 9 (Legacy)");
             _cbRender.SelectionChanged += delegate { OnAnyOptionChanged(); };
-            spVid.Children.Add(MakeTwoColRow("Renderizador Grafico:", _cbRender,
-                "Renderizador Grafico (SDL3)",
-                "Motor que dibuja la ventana en Windows.\n• Auto (Direct3D 11): Permite usar aceleracion D3D11VA directa sin copia extra a RAM.\n• OpenGL / D3D9: Alternativas de respaldo."));
+            spVid.Children.Add(MakeTwoColRow(I18n.T("Renderizador Grafico:", "Graphics Renderer:"), _cbRender,
+                I18n.T("Renderizador Grafico (SDL3)", "Graphics Renderer (SDL3)"),
+                I18n.T("Motor que dibuja la ventana en Windows.", "Rendering backend used to draw the scrcpy window.")));
 
             _cbVideoBuffer = new ComboBox { Height = 30 };
-            _cbVideoBuffer.Items.Add("0 ms (Latencia minima)");
-            _cbVideoBuffer.Items.Add("15 ms (Suavizado ligero)");
-            _cbVideoBuffer.Items.Add("30 ms (Anti-tirones Wi-Fi)");
-            _cbVideoBuffer.Items.Add("50 ms (Maximo suavizado)");
+            _cbVideoBuffer.Items.Add(I18n.T("0 ms (Latencia minima)", "0 ms (Lowest latency)"));
+            _cbVideoBuffer.Items.Add(I18n.T("15 ms (Suavizado ligero)", "15 ms (Light smoothing)"));
+            _cbVideoBuffer.Items.Add(I18n.T("30 ms (Anti-tirones Wi-Fi)", "30 ms (Wi-Fi jitter buffer)"));
+            _cbVideoBuffer.Items.Add(I18n.T("50 ms (Maximo suavizado)", "50 ms (Max smoothing)"));
             _cbVideoBuffer.SelectionChanged += delegate { OnAnyOptionChanged(); };
-            spVid.Children.Add(MakeTwoColRow("Buffer de Video:", _cbVideoBuffer,
-                "Buffer de Video",
-                "Retraso artificial en milisegundos para estabilizar frames.\n• 0 ms: Respuesta inmediata para juegos.\n• 15–30 ms: Ayuda a suavizar saltos si transmites por Wi-Fi inestable."));
+            spVid.Children.Add(MakeTwoColRow(I18n.T("Buffer de Video:", "Video Buffer:"), _cbVideoBuffer,
+                I18n.T("Buffer de Video", "Video Buffer"),
+                I18n.T("Retraso artificial en ms para estabilizar frames en Wi-Fi inestable.", "Extra buffering in ms to smooth unstable Wi-Fi streams.")));
 
             _cbCpuPriority = new ComboBox { Height = 30 };
             _cbCpuPriority.Items.Add("Normal");
-            _cbCpuPriority.Items.Add("Arriba de lo normal (Recomendada)");
-            _cbCpuPriority.Items.Add("Alta (Max fluidez 2 nucleos)");
+            _cbCpuPriority.Items.Add(I18n.T("Arriba de lo normal (Recomendada)", "Above Normal (Recommended)"));
+            _cbCpuPriority.Items.Add(I18n.T("Alta (Max fluidez)", "High (Max smoothness)"));
             _cbCpuPriority.SelectionChanged += delegate { OnAnyOptionChanged(); };
-            spVid.Children.Add(MakeTwoColRow("Prioridad CPU en Windows:", _cbCpuPriority,
-                "Prioridad de Proceso en Windows",
-                "Indica a Windows que priorice scrcpy.exe sobre tareas secundarias para evitar caidas de FPS en tu AMD A9-9420."));
+            spVid.Children.Add(MakeTwoColRow(I18n.T("Prioridad CPU en Windows:", "Windows CPU Priority:"), _cbCpuPriority,
+                I18n.T("Prioridad de Proceso en Windows", "Windows Process Priority"),
+                I18n.T("Indica a Windows que priorice scrcpy.exe sobre tareas secundarias para evitar caidas de FPS en tu PC.", "Tells Windows to prioritize scrcpy.exe over background apps to help avoid FPS drops.")));
 
             _cbOrientation = new ComboBox { Height = 30 };
-            _cbOrientation.Items.Add("Automatica (0)");
-            _cbOrientation.Items.Add("Rotar 90 grados");
-            _cbOrientation.Items.Add("Rotar 180 grados");
-            _cbOrientation.Items.Add("Rotar 270 grados");
+            _cbOrientation.Items.Add(I18n.T("Automatica (0)", "Auto (0)"));
+            _cbOrientation.Items.Add(I18n.T("Rotar 90 grados", "Rotate 90 deg"));
+            _cbOrientation.Items.Add(I18n.T("Rotar 180 grados", "Rotate 180 deg"));
+            _cbOrientation.Items.Add(I18n.T("Rotar 270 grados", "Rotate 270 deg"));
             _cbOrientation.SelectionChanged += delegate { OnAnyOptionChanged(); };
-            spVid.Children.Add(MakeTwoColRow("Orientacion de Captura:", _cbOrientation,
+            spVid.Children.Add(MakeTwoColRow(I18n.T("Orientacion de Captura:", "Capture Orientation:"), _cbOrientation,
                 "Orientacion Inicial de Captura",
                 "Fuerza la rotacion de la pantalla transmitida (0, 90, 180 o 270 grados) util si un juego o app no gira automaticamente."));
 
-            root.Children.Add(MakeSectionCard("VIDEO AVANZADO Y RENDIMIENTO PC", spVid));
+            root.Children.Add(MakeSectionCard(I18n.T("VIDEO AVANZADO Y RENDIMIENTO PC", "ADVANCED VIDEO & PC PERFORMANCE"), spVid));
 
             // Card 2: Audio y Controles UHID / SDK
             var spCtrl = new StackPanel();
@@ -1485,7 +1514,7 @@ namespace CyberScrcpy
             kbRow.Children.Add(MakeHelpBtn("Ajustes de Teclado Fisico", "Abre en tu telefono la configuracion de distribucion Espanol/Latinoamerica para el modo Teclado UHID."));
             spCtrl.Children.Add(kbRow);
 
-            root.Children.Add(MakeSectionCard("AUDIO DETALLADO Y CONTROLES (UHID / SDK)", spCtrl));
+            root.Children.Add(MakeSectionCard(I18n.T("AUDIO DETALLADO Y CONTROLES (UHID / SDK)", "DETAILED AUDIO & CONTROLS (UHID / SDK)"), spCtrl));
 
             // Card 3: Energia, Ventana y Escritorio
             var wrapPow = new WrapPanel();
@@ -1515,12 +1544,12 @@ namespace CyberScrcpy
                 "Conservar Apps al Salir", "Mantiene abiertas tus apps en segundo plano al cerrar el Escritorio Virtual.");
             _chkNoVdSystemDecorations = MakeCheck("Ocultar decoraciones del Escritorio", wrapPow,
                 "Sin Decoraciones de Sistema", "Oculta botones de titulo de ventanas Android en pantalla virtual.");
-            root.Children.Add(MakeSectionCard("ENERGIA, VENTANA Y ESCRITORIO VIRTUAL", wrapPow));
+            root.Children.Add(MakeSectionCard(I18n.T("ENERGIA, VENTANA Y ESCRITORIO VIRTUAL", "POWER, WINDOW & VIRTUAL DESKTOP"), wrapPow));
 
             // Card 4: Camara / Webcam, Grabacion y Lanzador de Apps
             var spExtras = new StackPanel();
             var camRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            _chkCameraMode = new CheckBox { Content = "Activar Modo Camara Webcam", FontWeight = FontWeights.Bold, Margin = new Thickness(0) };
+            _chkCameraMode = new CheckBox { Content = I18n.T("Activar Modo Camara Webcam", "Enable Webcam Camera Mode"), FontWeight = FontWeights.Bold, Margin = new Thickness(0) };
             _chkCameraMode.Checked += delegate { OnAnyOptionChanged(); UpdateContextUiStates(); };
             _chkCameraMode.Unchecked += delegate { OnAnyOptionChanged(); UpdateContextUiStates(); };
             camRow.Children.Add(_chkCameraMode);
@@ -1596,7 +1625,7 @@ namespace CyberScrcpy
             var kmToggleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
             _chkKmTabToggle = new CheckBox
             {
-                Content = "Activar Keymapper Tactil nativo (--keymapper | F12 alterna juego/cursor)",
+                Content = I18n.T("Activar Keymapper Tactil nativo (--keymapper | F12 alterna juego/cursor)", "Enable native Touch Keymapper (--keymapper | F12 toggles aim/cursor)"),
                 FontWeight = FontWeights.Bold,
                 Margin = new Thickness(0)
             };
@@ -1675,7 +1704,7 @@ namespace CyberScrcpy
             radGrid.Children.Add(_slKmRadius); radGrid.Children.Add(_txtKmRadiusVal); radGrid.Children.Add(hRad);
             spTop.Children.Add(radGrid);
 
-            root.Children.Add(MakeSectionCard("KEYMAPPER TACTIL NATIVO (PARA JUEGOS MOVILES)", spTop));
+            root.Children.Add(MakeSectionCard(I18n.T("KEYMAPPER TACTIL NATIVO (PARA JUEGOS MOVILES)", "NATIVE TOUCH KEYMAPPER (MOBILE GAMES)"), spTop));
 
             // Visual Mapper Canvas
             var spVis = new StackPanel();
@@ -2041,7 +2070,7 @@ namespace CyberScrcpy
             // Connection & Pairing Center card
             var spConn = new StackPanel();
             var connBtns = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-            connBtns.Children.Add(MakeToolBtn("Preparar Wi-Fi desde USB (Auto-IP)", async delegate
+            connBtns.Children.Add(MakeToolBtn(I18n.T("Preparar Wi-Fi desde USB (Auto-IP)", "Prepare Wi-Fi from USB (Auto-IP)"), async delegate
             {
                 if (string.IsNullOrEmpty(_activeUsbSerial))
                 {
@@ -2065,7 +2094,7 @@ namespace CyberScrcpy
                 finally { _isBusyAdb = false; }
                 RefreshDeviceStatusAsync();
             }));
-            connBtns.Children.Add(MakeToolBtn("Conectar IP actual", async delegate
+            connBtns.Children.Add(MakeToolBtn(I18n.T("Conectar IP actual", "Connect current IP"), async delegate
             {
                 string ip = _txtWifiIp.Text.Trim();
                 if (string.IsNullOrEmpty(ip))
@@ -2083,7 +2112,7 @@ namespace CyberScrcpy
                 finally { _isBusyAdb = false; }
                 RefreshDeviceStatusAsync();
             }));
-            connBtns.Children.Add(MakeToolBtn("Solo USB (Desconectar Wi-Fi)", async delegate
+            connBtns.Children.Add(MakeToolBtn(I18n.T("Solo USB (Desconectar Wi-Fi)", "USB Only (Disconnect Wi-Fi)"), async delegate
             {
                 _isBusyAdb = true;
                 try
@@ -2095,7 +2124,7 @@ namespace CyberScrcpy
                 finally { _isBusyAdb = false; }
                 RefreshDeviceStatusAsync();
             }));
-            connBtns.Children.Add(MakeToolBtn("Diagnostico ADB", async delegate { await RunAdbDiagnosticAsync(); }));
+            connBtns.Children.Add(MakeToolBtn(I18n.T("Diagnostico ADB", "ADB Diagnostic"), async delegate { await RunAdbDiagnosticAsync(); }));
             spConn.Children.Add(connBtns);
 
             var pairRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2) };
@@ -2118,16 +2147,17 @@ namespace CyberScrcpy
             }));
             pairRow.Children.Add(MakeSmallBtn(I18n.T("Emparejar con QR", "Pair via QR"), delegate { ShowQrPairingDialog(); }));
             spConn.Children.Add(pairRow);
-            root.Children.Add(MakeSectionCard("CENTRO DE ENLACE Y EMPAREJAMIENTO (USB / WI-FI)", spConn,
-                "Conexion USB y Wi-Fi sin Cable",
-                "• Preparar Wi-Fi desde USB: Con el cable conectado, detecta la IP del telefono, abre el puerto 5555 y conecta Wi-Fi.\n• Emparejar (adb pair): En Android 11-16 permite conectar por Wi-Fi usando el codigo de 'Depuracion inalambrica' sin usar cable.\n• Diagnostico ADB: Muestra dispositivos activos y si otra app (como Nectarlink) esta usando el puerto 5037."));
+            root.Children.Add(MakeSectionCard(I18n.T("CENTRO DE ENLACE Y EMPAREJAMIENTO (USB / WI-FI)", "LINK & PAIRING CENTER (USB / WI-FI)"), spConn,
+                I18n.T("Conexion USB y Wi-Fi sin Cable", "USB & Wireless Connection"),
+                I18n.T("• Preparar Wi-Fi desde USB: Con el cable conectado, detecta la IP del telefono, abre el puerto 5555 y conecta Wi-Fi.\n• Emparejar (adb pair): En Android 11-16 permite conectar por Wi-Fi usando el codigo de 'Depuracion inalambrica' sin usar cable.\n• Diagnostico ADB: Muestra dispositivos activos y si otra app esta usando el puerto 5037.",
+                "• Prepare Wi-Fi from USB: Detects phone IP, opens port 5555 and connects Wi-Fi.\n• Pair (adb pair): Pairs Android 11-16 wirelessly via pairing code.\n• ADB Diagnostic: Shows attached devices and port conflicts.")));
 
             // CyberLink Companion App card
             var spComp = new StackPanel();
             var compTop = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
             _chkCompanionEnabled = new CheckBox
             {
-                Content = "Activar receptor para App Android CyberLink (Wi-Fi / USB remoto)",
+                Content = I18n.T("Activar receptor para App Android CyberLink (Wi-Fi / USB remoto)", "Enable CyberLink Android Companion receiver (Wi-Fi / USB remote)"),
                 IsChecked = (_config != null && _config.CompanionEnabled),
                 Margin = new Thickness(0)
             };
@@ -2158,14 +2188,14 @@ namespace CyberScrcpy
             spComp.Children.Add(_txtCompanionInfo);
 
             var compBtns = new WrapPanel();
-            compBtns.Children.Add(MakeToolBtn("Nuevo PIN", delegate
+            compBtns.Children.Add(MakeToolBtn(I18n.T("Nuevo PIN", "New PIN"), delegate
             {
                 _config.CompanionPin = GeneratePin6();
                 SaveConfig();
                 UpdateCompanionInfoText();
                 AppendLog("[CYBERLINK] Nuevo PIN generado: " + _config.CompanionPin);
             }));
-            compBtns.Children.Add(MakeToolBtn("Instalar CyberLink.apk en Telefono", async delegate
+            compBtns.Children.Add(MakeToolBtn(I18n.T("Instalar CyberLink.apk en Telefono", "Install CyberLink.apk on Phone"), async delegate
             {
                 string t = GetTargetSerialForAdb();
                 string apk = Path.Combine(_baseDir, "CyberLink.apk");
@@ -2175,7 +2205,7 @@ namespace CyberScrcpy
                 string res = await _adb.InstallApkOrPushFileAsync(t, apk);
                 AppendLog("[CYBERLINK] " + (string.IsNullOrEmpty(res) ? "Instalado." : res.Trim()));
             }));
-            compBtns.Children.Add(MakeToolBtn("Permitir en Firewall Windows", delegate
+            compBtns.Children.Add(MakeToolBtn(I18n.T("Permitir en Firewall Windows", "Allow in Windows Firewall"), delegate
             {
                 try
                 {
@@ -2343,7 +2373,7 @@ namespace CyberScrcpy
             var topLine = new StackPanel { Orientation = Orientation.Horizontal };
             _txtLiveFps = new TextBlock
             {
-                Text = "FPS EN VIVO: --",
+                Text = I18n.T("FPS EN VIVO: --", "LIVE FPS: --"),
                 FontSize = 11,
                 FontWeight = FontWeights.Bold,
                 Margin = new Thickness(0, 0, 12, 0)
@@ -2363,7 +2393,7 @@ namespace CyberScrcpy
 
             _btnTest5s = new Button
             {
-                Content = "PROBAR 5s",
+                Content = I18n.T("PROBAR 5s", "TEST 5s"),
                 Height = 36,
                 Padding = new Thickness(14, 4, 14, 4),
                 FontSize = 12,
@@ -2375,7 +2405,7 @@ namespace CyberScrcpy
 
             _btnStop = new Button
             {
-                Content = "DETENER",
+                Content = I18n.T("DETENER", "STOP"),
                 Height = 36,
                 Padding = new Thickness(14, 4, 14, 4),
                 FontSize = 12,
@@ -2388,7 +2418,7 @@ namespace CyberScrcpy
 
             _btnLaunch = new Button
             {
-                Content = "TRANSMITIR",
+                Content = I18n.T("TRANSMITIR", "START"),
                 Height = 36,
                 Padding = new Thickness(24, 4, 24, 4),
                 FontSize = 13
@@ -2437,15 +2467,15 @@ namespace CyberScrcpy
             if (p.IsBuiltIn)
             {
                 bool hasOv = (_config.BuiltInOverrides != null && _config.BuiltInOverrides.ContainsKey(p.Name));
-                _btnDeleteProfile.Content = "De Fabrica";
+                _btnDeleteProfile.Content = I18n.T("De Fabrica", "Default");
                 _btnDeleteProfile.IsEnabled = hasOv;
-                _btnDeleteProfile.ToolTip = hasOv ? "Devuelve este Modo Base a sus valores originales de fabrica" : "Este Modo Base ya tiene sus valores originales";
+                _btnDeleteProfile.ToolTip = hasOv ? I18n.T("Devuelve este Modo Base a sus valores originales de fabrica", "Reset this preset to factory defaults") : I18n.T("Este Modo Base ya tiene sus valores originales", "This preset already uses defaults");
             }
             else
             {
-                _btnDeleteProfile.Content = "Borrar";
+                _btnDeleteProfile.Content = I18n.T("Borrar", "Delete");
                 _btnDeleteProfile.IsEnabled = true;
-                _btnDeleteProfile.ToolTip = "Elimina este perfil personalizado";
+                _btnDeleteProfile.ToolTip = I18n.T("Elimina este perfil personalizado", "Delete this custom profile");
             }
         }
 
@@ -2487,8 +2517,8 @@ namespace CyberScrcpy
 
                 var sp = new StackPanel();
                 var top = new StackPanel { Orientation = Orientation.Horizontal };
-                string catLabel = string.IsNullOrEmpty(p.Category) ? "CUSTOM" : p.Category;
-                if (isOv) catLabel = catLabel + " • EDITADO";
+                string catLabel = I18n.DisplayCategory(p.Category);
+                if (isOv) catLabel = catLabel + (I18n.IsEnglish ? " • EDITED" : " • EDITADO");
                 var cat = new TextBlock
                 {
                     Text = "[" + catLabel + "] ",
@@ -2498,11 +2528,11 @@ namespace CyberScrcpy
                 cat.SetResourceReference(TextBlock.ForegroundProperty, (p.IsBuiltIn && !isOv) ? "AccentSecondaryBrush" : "AccentPrimaryBrush");
                 top.Children.Add(cat);
 
-                var nameTb = new TextBlock { Text = p.Name, FontSize = 11.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+                var nameTb = new TextBlock { Text = I18n.DisplayProfileName(p.Name), FontSize = 11.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
                 top.Children.Add(nameTb);
                 sp.Children.Add(top);
 
-                var sumTb = new TextBlock { Text = p.Summary, FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis };
+                var sumTb = new TextBlock { Text = I18n.DisplayProfileSummary(p.Name, p.Summary), FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis };
                 sumTb.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
                 sp.Children.Add(sumTb);
 
@@ -2526,18 +2556,18 @@ namespace CyberScrcpy
             _cbResolution.Items.Clear();
             if (isVirtual)
             {
-                _cbResolution.Items.Add(new ComboBoxItem { Content = "1920x1080 Full HD (16:9 Nitido)", Tag = "v1920" });
-                _cbResolution.Items.Add(new ComboBoxItem { Content = "1366x768 (16:9 Max Monitor)", Tag = "v1366" });
-                _cbResolution.Items.Add(new ComboBoxItem { Content = "1280x720 HD (16:9 Ligero / Wi-Fi)", Tag = "v1280" });
+                _cbResolution.Items.Add(new ComboBoxItem { Content = I18n.T("1920x1080 Full HD (16:9 Nitido)", "1920x1080 Full HD (16:9 Sharp)"), Tag = "v1920" });
+                _cbResolution.Items.Add(new ComboBoxItem { Content = I18n.T("1366x768 (16:9 Max Monitor)", "1366x768 (16:9 Laptop Screen)"), Tag = "v1366" });
+                _cbResolution.Items.Add(new ComboBoxItem { Content = I18n.T("1280x720 HD (16:9 Ligero / Wi-Fi)", "1280x720 HD (16:9 Light / Wi-Fi)"), Tag = "v1280" });
             }
             else
             {
-                _cbResolution.Items.Add(new ComboBoxItem { Content = "1080p Full HD (max 2400 -> 2400x1080)", Tag = "2400" });
-                _cbResolution.Items.Add(new ComboBoxItem { Content = "1920 Ancho (max 1920 -> 1920x864)", Tag = "1920" });
-                _cbResolution.Items.Add(new ComboBoxItem { Content = "720p Monitor (max 1600 -> 1600x720 - Recomendado)", Tag = "1600" });
-                _cbResolution.Items.Add(new ComboBoxItem { Content = "Equilibrado (max 1280 -> 1280x576)", Tag = "1280" });
-                _cbResolution.Items.Add(new ComboBoxItem { Content = "Ligero (max 1080 -> 1080x486)", Tag = "1080" });
-                _cbResolution.Items.Add(new ComboBoxItem { Content = "Nativa del Telefono (2720x1224 - Max detalle)", Tag = "native" });
+                _cbResolution.Items.Add(new ComboBoxItem { Content = I18n.T("1080p Full HD (max 2400)", "1080p Full HD (max 2400)"), Tag = "2400" });
+                _cbResolution.Items.Add(new ComboBoxItem { Content = I18n.T("1920 Ancho (max 1920)", "1920 Wide (max 1920)"), Tag = "1920" });
+                _cbResolution.Items.Add(new ComboBoxItem { Content = I18n.T("720p Monitor (max 1600 - Recomendado)", "720p Monitor (max 1600 - Recommended)"), Tag = "1600" });
+                _cbResolution.Items.Add(new ComboBoxItem { Content = I18n.T("Equilibrado (max 1280)", "Balanced (max 1280)"), Tag = "1280" });
+                _cbResolution.Items.Add(new ComboBoxItem { Content = I18n.T("Ligero (max 1080)", "Light (max 1080)"), Tag = "1080" });
+                _cbResolution.Items.Add(new ComboBoxItem { Content = I18n.T("Nativa del Telefono (Max detalle)", "Phone Native (Max detail)"), Tag = "native" });
             }
 
             int pick = 0;
@@ -2849,9 +2879,9 @@ namespace CyberScrcpy
 
             if (_txtModeHint != null)
             {
-                if (isCam) _txtModeHint.Text = "Modo Webcam PC activo (puedes cambiarlo eligiendo un perfil de Juegos/Diario o en Avanzado).";
-                else if (isVirt) _txtModeHint.Text = "Escritorio Virtual 16:9 activo: abre una pantalla PC independiente con restauracion automatica al cerrar.";
-                else _txtModeHint.Text = "Modo Espejo activo: en ventana normal o al maximizar / pulsar Alt+F aplicara el ajuste de franjas seleccionado.";
+                if (isCam) _txtModeHint.Text = I18n.T("Modo Webcam PC activo (puedes cambiarlo eligiendo un perfil de Juegos/Diario o en Avanzado).", "PC Webcam mode active (switch by picking a preset or in Advanced).");
+                else if (isVirt) _txtModeHint.Text = I18n.T("Escritorio Virtual 16:9 activo: abre una pantalla PC independiente con restauracion automatica al cerrar.", "Virtual Desktop 16:9 active: opens an independent PC screen and restores phone settings on exit.");
+                else _txtModeHint.Text = I18n.T("Modo Espejo activo: en ventana normal o al maximizar / pulsar Alt+F aplicara el ajuste de franjas seleccionado.", "Mirror mode active: maximize or press Alt+F to apply your selected border/scaling mode.");
             }
         }
 
@@ -2979,7 +3009,7 @@ namespace CyberScrcpy
                 }
                 else
                 {
-                    string modeTxt = o.IsVirtualDisplayMode() ? "ESCRITORIO" : "ESPEJO";
+                    string modeTxt = o.IsVirtualDisplayMode() ? I18n.T("ESCRITORIO", "DESKTOP") : I18n.T("ESPEJO", "MIRROR");
                     string fpsTxt = o.MaxFps == 0 ? "Max" : o.MaxFps.ToString();
                     string rndTxt = string.IsNullOrEmpty(o.RenderDriver) ? "D3D11" : o.RenderDriver;
                     string profTag = "";
@@ -2995,7 +3025,7 @@ namespace CyberScrcpy
                         }
                         if (_json.Serialize(curNorm) != _json.Serialize(baseNorm))
                         {
-                            profTag = " [Editado]";
+                            profTag = I18n.T(" [Editado]", " [Edited]");
                         }
                     }
                     _txtBottomSummary.Text = modeTxt + profTag + " • " + o.VideoCodec.ToUpper() + " • " + o.ResolutionMode + " • " + o.BitrateMbps + "M • " + fpsTxt + "fps • " + rndTxt + " • " + o.LinkMode.ToUpper();
@@ -3197,10 +3227,10 @@ namespace CyberScrcpy
                 }
                 else
                 {
-                    _txtStatusBadge.Text = "DESCONECTADO";
+                    _txtStatusBadge.Text = I18n.T("DESCONECTADO", "DISCONNECTED");
                     _txtStatusBadge.SetResourceReference(TextBlock.ForegroundProperty, "AccentAlertBrush");
                     _bdStatusBadge.SetResourceReference(Border.BorderBrushProperty, "AccentAlertBrush");
-                    _txtTelemetry.Text = "Conecta tu telefono por USB o activa Wi-Fi ADB.";
+                    _txtTelemetry.Text = I18n.T("Conecta tu telefono por USB o activa Wi-Fi ADB.", "Connect your phone via USB or enable Wi-Fi ADB.");
                     return;
                 }
 
