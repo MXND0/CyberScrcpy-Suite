@@ -59,7 +59,7 @@ namespace CyberScrcpy
         private Button _btnHudRestart;
 
         // Tray & Multi-device state
-        private const string APP_VERSION = "1.0.1";
+        private const string APP_VERSION = "1.1.0";
         private TabControl _mainTabs;
         private System.Windows.Forms.NotifyIcon _trayIcon;
         private string _activeDeviceName = "Android";
@@ -3468,8 +3468,25 @@ namespace CyberScrcpy
                 _isBusyAdb = false;
             }
 
+            var supportedFlags = await _adb.GetSupportedScrcpyFlagsAsync();
+            if (supportedFlags != null && supportedFlags.Count > 0)
+            {
+                if (opt.RenderFit == "ambient" && !supportedFlags.Contains("ambient-render-fit"))
+                {
+                    AppendLog(I18n.T(
+                        "[COMPAT] scrcpy.exe oficial detectado (sin Ambilight): usando proporcion real (letterbox) automaticamente.",
+                        "[COMPAT] Stock scrcpy.exe detected (no Ambilight): falling back to letterbox automatically."));
+                }
+                if (opt.KeymapperEnabled && !supportedFlags.Contains("--keymapper"))
+                {
+                    AppendLog(I18n.T(
+                        "[COMPAT] scrcpy.exe actual no incluye --keymapper; usa el paquete Portable de CyberScrcpy-Suite para activarlo.",
+                        "[COMPAT] Current scrcpy.exe does not include --keymapper; use the CyberScrcpy-Suite Portable bundle to enable it."));
+                }
+            }
+
             string recPath;
-            string args = opt.BuildArguments(_baseDir, timeLimitSeconds, _activeDeviceName, out recPath);
+            string args = opt.BuildArguments(_baseDir, timeLimitSeconds, _activeDeviceName, supportedFlags, out recPath);
             AppendLog(">> scrcpy.exe " + args);
             if (!string.IsNullOrEmpty(recPath))
             {
@@ -3489,12 +3506,17 @@ namespace CyberScrcpy
                 }
 
                 bool handshakeOk = false;
+                string lastErrLine = "";
                 var launchedProc = _adb.StartScrcpy(args, opt.CpuPriority,
                     delegate(string line)
                     {
                         if (line.Contains("Texture (") || line.Contains("[server] INFO:") || line.Contains("Renderer:"))
                         {
                             handshakeOk = true;
+                        }
+                        if (line.IndexOf("ERROR:", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            lastErrLine = line.Trim();
                         }
                         Dispatcher.BeginInvoke(new Action(delegate
                         {
@@ -3515,6 +3537,15 @@ namespace CyberScrcpy
                             if (exitCode != 0)
                             {
                                 AppendLog("[AYUDA] Conexion fallida o interrumpida. Revisa 'Diagnostico ADB' o pulsa 'Reiniciar ADB'.");
+                                if (!handshakeOk && !string.IsNullOrEmpty(lastErrLine))
+                                {
+                                    MessageBox.Show(
+                                        this,
+                                        I18n.T("scrcpy.exe no pudo iniciar la transmision:\n\n", "scrcpy.exe failed to start streaming:\n\n") + lastErrLine,
+                                        "CyberScrcpy",
+                                        MessageBoxButton.OK,
+                                        MessageBoxImage.Warning);
+                                }
                             }
                             _txtLiveFps.Text = "FPS EN VIVO: --";
                             _btnLaunch.IsEnabled = true;

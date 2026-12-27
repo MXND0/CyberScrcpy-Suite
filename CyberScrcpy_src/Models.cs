@@ -238,13 +238,19 @@ namespace CyberScrcpy
 
         public string BuildArguments(string baseDir, int timeLimitSeconds, out string recordFilePath)
         {
-            return BuildArguments(baseDir, timeLimitSeconds, null, out recordFilePath);
+            return BuildArguments(baseDir, timeLimitSeconds, null, null, out recordFilePath);
         }
 
         public string BuildArguments(string baseDir, int timeLimitSeconds, string deviceDisplayName, out string recordFilePath)
         {
+            return BuildArguments(baseDir, timeLimitSeconds, deviceDisplayName, null, out recordFilePath);
+        }
+
+        public string BuildArguments(string baseDir, int timeLimitSeconds, string deviceDisplayName, HashSet<string> supportedFlags, out string recordFilePath)
+        {
             recordFilePath = null;
             var args = new List<string>();
+            bool hasMap = (supportedFlags != null && supportedFlags.Count > 0);
 
             // Device selection (explicit serial supports multi-device PCs)
             if (!string.IsNullOrEmpty(TargetSerial) && TargetSerial.Trim().Length > 0)
@@ -294,13 +300,13 @@ namespace CyberScrcpy
                     string dims = (ResolutionMode == "v1920" || ResolutionMode == "1920" || ResolutionMode == "2400") ? "1920x1080" : ((ResolutionMode == "v1366") ? "1366x768" : "1280x720");
                     int dpi = VirtualDpi < 120 ? 180 : VirtualDpi;
                     args.Add("--new-display=" + dims + "/" + dpi);
-                    if (!string.IsNullOrEmpty(ImePolicy))
+                    if (!string.IsNullOrEmpty(ImePolicy) && (!hasMap || supportedFlags.Contains("--display-ime-policy")))
                     {
                         args.Add("--display-ime-policy=" + ImePolicy);
                     }
-                    if (FlexDisplay) args.Add("--flex-display");
-                    if (NoVdDestroyContent) args.Add("--no-vd-destroy-content");
-                    if (NoVdSystemDecorations) args.Add("--no-vd-system-decorations");
+                    if (FlexDisplay && (!hasMap || supportedFlags.Contains("--flex-display"))) args.Add("--flex-display");
+                    if (NoVdDestroyContent && (!hasMap || supportedFlags.Contains("--no-vd-destroy-content"))) args.Add("--no-vd-destroy-content");
+                    if (NoVdSystemDecorations && (!hasMap || supportedFlags.Contains("--no-vd-system-decorations"))) args.Add("--no-vd-system-decorations");
                 }
                 else if (ResolutionMode == "2400" || ResolutionMode == "1920" || ResolutionMode == "1600" || ResolutionMode == "1280" || ResolutionMode == "1080")
                 {
@@ -347,7 +353,7 @@ namespace CyberScrcpy
                 args.Add("--video-buffer=" + VideoBufferMs);
             }
 
-            if (!string.IsNullOrEmpty(HwdecMode))
+            if (!string.IsNullOrEmpty(HwdecMode) && (!hasMap || supportedFlags.Contains("--hwdec")))
             {
                 args.Add("--hwdec=" + HwdecMode);
             }
@@ -359,7 +365,17 @@ namespace CyberScrcpy
 
             if (!string.IsNullOrEmpty(RenderFit) && RenderFit != "letterbox" && !FlexDisplay)
             {
-                args.Add("--render-fit=" + RenderFit);
+                if (!hasMap || supportedFlags.Contains("--render-fit"))
+                {
+                    if (RenderFit == "ambient" && hasMap && !supportedFlags.Contains("ambient-render-fit"))
+                    {
+                        // Stock scrcpy does not support --render-fit=ambient; fall back silently to letterbox
+                    }
+                    else
+                    {
+                        args.Add("--render-fit=" + RenderFit);
+                    }
+                }
             }
 
             // Audio (camera mode disables control/audio by default unless user wants mic, keep clean)
@@ -369,7 +385,7 @@ namespace CyberScrcpy
             }
             else
             {
-                if (AudioDup)
+                if (AudioDup && (!hasMap || supportedFlags.Contains("--audio-dup")))
                 {
                     args.Add("--audio-dup");
                 }
@@ -378,7 +394,7 @@ namespace CyberScrcpy
                     args.Add("--audio-source=" + AudioSource);
                 }
                 args.Add("--audio-buffer=" + AudioBufferMs);
-                if (NoAudioPlayback)
+                if (NoAudioPlayback && (!hasMap || supportedFlags.Contains("--no-audio-playback")))
                 {
                     args.Add("--no-audio-playback");
                 }
@@ -399,7 +415,7 @@ namespace CyberScrcpy
                 {
                     args.Add("--gamepad=" + GamepadMode);
                 }
-                if (NoMouseHover && MouseMode == "sdk")
+                if (NoMouseHover && MouseMode == "sdk" && (!hasMap || supportedFlags.Contains("--no-mouse-hover")))
                 {
                     args.Add("--no-mouse-hover");
                 }
@@ -409,14 +425,14 @@ namespace CyberScrcpy
                 if (StayAwake) args.Add("--stay-awake");
                 if (PowerOffOnClose) args.Add("--power-off-on-close");
                 if (NoPowerOn) args.Add("--no-power-on");
-                if (KeepActive) args.Add("--keep-active");
+                if (KeepActive && (!hasMap || supportedFlags.Contains("--keep-active"))) args.Add("--keep-active");
 
-                if (!string.IsNullOrEmpty(StartAppPackage) && StartAppPackage.Trim().Length > 0)
+                if (!string.IsNullOrEmpty(StartAppPackage) && StartAppPackage.Trim().Length > 0 && (!hasMap || supportedFlags.Contains("--start-app")))
                 {
                     args.Add("--start-app=" + StartAppPackage.Trim());
                 }
 
-                if (KeymapperEnabled)
+                if (KeymapperEnabled && (!hasMap || supportedFlags.Contains("--keymapper")))
                 {
                     string kmDir = Path.Combine(baseDir, "Keymapper");
                     string prof = string.IsNullOrEmpty(KeymapperProfile) ? "Default_FPS.ini" : KeymapperProfile.Trim();

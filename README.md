@@ -94,7 +94,8 @@
 ## Quick Start / Inicio rápido
 
 ### 1. Runtime Setup
-Place `CyberScrcpy.exe` (from Releases or compiled from source) inside a folder containing the official [`Genymobile/scrcpy`](https://github.com/Genymobile/scrcpy/releases) Windows files (`scrcpy.exe`, `scrcpy-server`, `adb.exe`, FFmpeg/SDL3/libusb DLLs).
+- **Easiest (Recommended):** Download **`CyberScrcpy-Suite-Windows-x64-Portable.zip`** from [**GitHub Releases**](https://github.com/MXND0/CyberScrcpy-Suite/releases/latest), extract it anywhere, and run `CyberScrcpy.exe` — includes our patched `scrcpy.exe` (Ambilight borders, portrait-safe Stretch, Keymapper), `adb.exe`, DLLs, and licenses.
+- **Using official `Genymobile/scrcpy`:** Place `CyberScrcpy.exe` inside your official [`Genymobile/scrcpy`](https://github.com/Genymobile/scrcpy/releases) Windows folder. Since `v1.1.0`, `CyberScrcpy.exe` auto-detects supported flags (`scrcpy --help`) and gracefully adapts fork-only options so it works with stock `scrcpy` too.
 
 > **Note on binaries:** Compiled executables, DLLs, and `CyberLink.apk` are intentionally excluded from Git commits and should be downloaded from **GitHub Releases** or built locally.
 

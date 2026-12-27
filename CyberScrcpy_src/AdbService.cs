@@ -46,6 +46,40 @@ namespace CyberScrcpy
         public bool HasAdb { get { return File.Exists(_adbPath); } }
         public bool HasScrcpy { get { return File.Exists(_scrcpyPath); } }
 
+        private HashSet<string> _supportedFlagsCache;
+        private DateTime _supportedFlagsStamp = DateTime.MinValue;
+
+        public async Task<HashSet<string>> GetSupportedScrcpyFlagsAsync()
+        {
+            if (!HasScrcpy) return null;
+            DateTime stamp = DateTime.MinValue;
+            try { stamp = File.GetLastWriteTimeUtc(_scrcpyPath); } catch { }
+            if (_supportedFlagsCache != null && stamp == _supportedFlagsStamp)
+            {
+                return _supportedFlagsCache;
+            }
+
+            string help = await RunCommandAsync(_scrcpyPath, "--help", 6000);
+            if (string.IsNullOrEmpty(help) || help == "TIMEOUT" || help.StartsWith("ERROR:"))
+            {
+                return null;
+            }
+            var flags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            MatchCollection matches = Regex.Matches(help, @"(--[a-z0-9-]+)");
+            for (int i = 0; i < matches.Count; i++)
+            {
+                flags.Add(matches[i].Groups[1].Value);
+            }
+            if (help.IndexOf("\"ambient\"", StringComparison.OrdinalIgnoreCase) >= 0
+                || help.IndexOf("or ambient", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                flags.Add("ambient-render-fit");
+            }
+            _supportedFlagsCache = flags;
+            _supportedFlagsStamp = stamp;
+            return flags;
+        }
+
         public string BaseDir { get { return _baseDir; } }
         public string AdbPath { get { return _adbPath; } }
         public string ScrcpyPath { get { return _scrcpyPath; } }
